@@ -1,5 +1,11 @@
 # QuickDnsSwitcher
 
+[![Release](https://img.shields.io/github/v/release/s0s11s04ka/QuickDnsSwitcher?style=flat-square&color=111111&label=Release)](https://github.com/s0s11s04ka/QuickDnsSwitcher/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/s0s11s04ka/QuickDnsSwitcher/release.yml?style=flat-square&label=Build)](https://github.com/s0s11s04ka/QuickDnsSwitcher/actions/workflows/release.yml)
+[![License](https://img.shields.io/github/license/s0s11s04ka/QuickDnsSwitcher?style=flat-square&label=License)](LICENSE)
+![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-2b2b2b?style=flat-square)
+![DotNet](https://img.shields.io/badge/.NET-8.0%20WPF-2b2b2b?style=flat-square)
+
 Минималистичная утилита для Windows 10/11 (.NET 8 WPF) для быстрого переключения системного DNS и **Smart DNS** (для доступа к зарубежным ИИ-сервисам и обхода геоблокировок) в один клик или из системного трея.
 
 ## Основные возможности
@@ -16,7 +22,7 @@
 ## Скачать или собрать
 
 ### Готовый `.exe` (Releases)
-Скачайте автономный `QuickDnsSwitcher.exe` из раздела **Releases** (не требует установки .NET Runtime, работает на Windows 10/11 x64).
+Скачайте автономный `QuickDnsSwitcher.exe` со страницы [Latest Release](https://github.com/s0s11s04ka/QuickDnsSwitcher/releases/latest) (не требует установки .NET Runtime, работает на Windows 10/11 x64).
 
 ### Сборка из исходников
 ```powershell
