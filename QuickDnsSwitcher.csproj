@@ -11,7 +11,7 @@
     <AssemblyName>QuickDnsSwitcher</AssemblyName>
     <RootNamespace>QuickDnsSwitcher</RootNamespace>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Authors>s0s11s04ka</Authors>
     <Description>Minimalist Windows DNS and Smart DNS switcher with native Windows 11 DoH support</Description>
   </PropertyGroup>

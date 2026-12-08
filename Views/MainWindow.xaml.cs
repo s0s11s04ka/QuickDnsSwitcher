@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
 using QuickDnsSwitcher.Data;
@@ -27,11 +28,13 @@ namespace QuickDnsSwitcher.Views
         private bool _forceExit;
         private bool _sortByPing;
         private CancellationTokenSource? _testAllCts;
+        private UpdateInfo? _pendingUpdate;
 
         public MainWindow(bool startMinimized = false)
         {
             InitializeComponent();
             DarkTitleBarHelper.ApplyDarkTitleBar(this);
+            Title = $"QuickDnsSwitcher {UpdateService.GetCurrentVersionDisplay()}";
 
             _settings = ProfileStorageService.Load();
             ProfilesItemsControl.ItemsSource = _filteredProfiles;
@@ -55,6 +58,8 @@ namespace QuickDnsSwitcher.Views
             {
                 Hide();
             }
+
+            Loaded += (_, _) => _ = CheckForUpdateInBackgroundAsync();
         }
 
         private void LoadSettingsToUi()
@@ -472,12 +477,16 @@ namespace QuickDnsSwitcher.Views
                 return;
             }
 
+            var app = Application.Current as App;
+            app?.ReleaseSingleInstanceMutex();
+
             if (NetworkDnsService.RelaunchAsAdministrator())
             {
                 ExitApplication();
             }
             else
             {
+                app?.TryReacquireSingleInstanceMutex();
                 SetStatus("Повышение прав отменено", isError: true);
             }
         }
@@ -724,7 +733,91 @@ namespace QuickDnsSwitcher.Views
             }
         }
 
+        private async Task CheckForUpdateInBackgroundAsync()
+        {
+            try
+            {
+                await Task.Delay(1500);
+                var update = await UpdateService.CheckForUpdateAsync();
+                if (update == null)
+                {
+                    return;
+                }
+
+                _pendingUpdate = update;
+                UpdateButton.Content = $"Обновить до {update.TagName}?";
+                UpdateButton.ToolTip = $"Доступна новая версия {update.TagName}. Нажмите, чтобы скачать и установить.";
+                UpdateButton.Visibility = Visibility.Visible;
+            }
+            catch
+            {
+                // Silent background check
+            }
+        }
+
+        private async void UpdateButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_pendingUpdate == null)
+            {
+                return;
+            }
+
+            var answer = MessageBox.Show(
+                $"Доступна новая версия {_pendingUpdate.TagName} (установлена {UpdateService.GetCurrentVersionDisplay()}).\n\nСкачать и установить обновление с GitHub?",
+                "Обновление QuickDnsSwitcher",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+
+            if (answer != MessageBoxResult.Yes)
+            {
+                return;
+            }
+
+            UpdateButton.IsEnabled = false;
+            UpdateButton.Content = "Загрузка...";
+            SetStatus($"Скачиваю {_pendingUpdate.TagName}...");
+
+            var progress = new Progress<int>(pct =>
+            {
+                UpdateButton.Content = $"Загрузка {pct}%";
+            });
+
+            var (ok, shouldExit, msg) = await UpdateService.DownloadAndInstallUpdateAsync(_pendingUpdate, progress);
+            SetStatus(msg, isError: !ok);
+
+            if (ok && shouldExit)
+            {
+                (Application.Current as App)?.ReleaseSingleInstanceMutex();
+                ExitApplication();
+                return;
+            }
+
+            UpdateButton.Content = $"Обновить до {_pendingUpdate.TagName}?";
+            UpdateButton.IsEnabled = true;
+        }
+
         // ==================== WINDOW & TRAY LIFECYCLE ====================
+
+        protected override void OnSourceInitialized(EventArgs e)
+        {
+            base.OnSourceInitialized(e);
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                SingleInstanceHelper.AllowShowWindowMessage(hwnd);
+                HwndSource.FromHwnd(hwnd)?.AddHook(WndProc);
+            }
+        }
+
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if ((uint)msg == SingleInstanceHelper.ShowWindowMessage && SingleInstanceHelper.ShowWindowMessage != 0)
+            {
+                ShowAndActivateWindow();
+                handled = true;
+            }
+            return IntPtr.Zero;
+        }
 
         public void ShowAndActivateWindow()
         {

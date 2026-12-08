@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using QuickDnsSwitcher.Data;
+using QuickDnsSwitcher.Helpers;
 using QuickDnsSwitcher.Services;
 using QuickDnsSwitcher.Views;
 
@@ -15,14 +16,11 @@ namespace QuickDnsSwitcher
     public partial class App : Application
     {
         private const string MutexName = @"Local\QuickDnsSwitcher_SingleInstance_v1";
-        private const string ShowEventName = @"Local\QuickDnsSwitcher_ShowWindow_v1";
 
         [DllImport("kernel32.dll")]
         private static extern bool AttachConsole(int dwProcessId);
 
         private Mutex? _instanceMutex;
-        private EventWaitHandle? _showWindowEvent;
-        private CancellationTokenSource? _ipcCts;
 
         protected override async void OnStartup(StartupEventArgs e)
         {
@@ -39,34 +37,18 @@ namespace QuickDnsSwitcher
                 return;
             }
 
-            _instanceMutex = new Mutex(initiallyOwned: true, MutexName, out bool createdNew);
-            if (!createdNew)
+            bool waitPrevious = e.Args.Any(a => string.Equals(a, "--wait-mutex", StringComparison.OrdinalIgnoreCase));
+            if (!TryAcquireSingleInstanceMutex(waitPrevious))
             {
-                try
-                {
-                    using var existingEvent = EventWaitHandle.OpenExisting(ShowEventName);
-                    existingEvent.Set();
-                }
-                catch
-                {
-                    // Existing instance may be closing or elevating.
-                }
-
-                _instanceMutex.Dispose();
-                _instanceMutex = null;
+                SingleInstanceHelper.NotifyExistingInstance();
                 Shutdown(0);
                 return;
             }
-
-            _showWindowEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
-            _ipcCts = new CancellationTokenSource();
 
             bool startMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
 
             var mainWindow = new MainWindow(startMinimized);
             MainWindow = mainWindow;
-
-            StartShowWindowListener(mainWindow, _ipcCts.Token);
 
             if (!startMinimized)
             {
@@ -74,50 +56,73 @@ namespace QuickDnsSwitcher
             }
         }
 
-        private void StartShowWindowListener(MainWindow mainWindow, CancellationToken ct)
+        private bool TryAcquireSingleInstanceMutex(bool waitPrevious)
         {
-            var listenerThread = new Thread(() =>
+            int attempts = waitPrevious ? 50 : 1;
+
+            for (int i = 0; i < attempts; i++)
             {
-                WaitHandle[] handles = { _showWindowEvent!, ct.WaitHandle };
-                while (!ct.IsCancellationRequested)
+                try
                 {
-                    int idx = WaitHandle.WaitAny(handles);
-                    if (idx == 0 && !ct.IsCancellationRequested)
+                    var mutex = new Mutex(initiallyOwned: true, MutexName, out bool createdNew);
+                    if (createdNew)
                     {
-                        mainWindow.ShowAndActivateWindow();
+                        _instanceMutex = mutex;
+                        return true;
                     }
-                    else
+
+                    mutex.Dispose();
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Mutex already owned by an elevated instance.
+                    if (!waitPrevious)
                     {
-                        break;
+                        return false;
                     }
                 }
-            })
+                catch (AbandonedMutexException)
+                {
+                    // Previous instance exited abruptly; retry immediately.
+                }
+
+                if (i + 1 < attempts)
+                {
+                    Thread.Sleep(100);
+                }
+            }
+
+            return false;
+        }
+
+        public void ReleaseSingleInstanceMutex()
+        {
+            if (_instanceMutex == null)
             {
-                IsBackground = true,
-                Name = "QuickDnsSwitcher_ShowListener"
-            };
-            listenerThread.Start();
+                return;
+            }
+
+            try
+            {
+                _instanceMutex.ReleaseMutex();
+            }
+            catch
+            {
+                // Ignore if not currently owned.
+            }
+
+            _instanceMutex.Dispose();
+            _instanceMutex = null;
+        }
+
+        public bool TryReacquireSingleInstanceMutex()
+        {
+            return _instanceMutex != null || TryAcquireSingleInstanceMutex(waitPrevious: false);
         }
 
         protected override void OnExit(ExitEventArgs e)
         {
-            _ipcCts?.Cancel();
-            _ipcCts?.Dispose();
-            _showWindowEvent?.Dispose();
-
-            if (_instanceMutex != null)
-            {
-                try
-                {
-                    _instanceMutex.ReleaseMutex();
-                }
-                catch
-                {
-                    // Ignore if not owned.
-                }
-                _instanceMutex.Dispose();
-            }
-
+            ReleaseSingleInstanceMutex();
             base.OnExit(e);
         }
 
@@ -145,7 +150,7 @@ namespace QuickDnsSwitcher
 
         private static async Task<int> RunSelfTestAsync()
         {
-            Console.WriteLine("=== QuickDnsSwitcher Self-Test ===");
+            Console.WriteLine($"=== QuickDnsSwitcher Self-Test ({UpdateService.GetCurrentVersionDisplay()}) ===");
 
             var presets = PresetCatalog.GetDefaultPresets();
             Console.WriteLine($"Presets loaded: {presets.Count}");
@@ -180,6 +185,11 @@ namespace QuickDnsSwitcher
                     allOk = false;
                 }
             }
+
+            var update = await UpdateService.CheckForUpdateAsync();
+            Console.WriteLine(update != null
+                ? $"Update available: {update.TagName} ({update.ExeDownloadUrl})"
+                : "Update check: up to date");
 
             return allOk ? 0 : 1;
         }

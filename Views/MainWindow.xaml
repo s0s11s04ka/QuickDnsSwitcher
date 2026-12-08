@@ -463,6 +463,7 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
                 <TextBlock x:Name="StatusToastText"
@@ -484,8 +485,19 @@
                            VerticalAlignment="Center"
                            Margin="0,0,10,0"/>
 
-                <Button x:Name="CheckAiButton"
+                <Button x:Name="UpdateButton"
                         Grid.Column="2"
+                        Content="Обновить?"
+                        Visibility="Collapsed"
+                        Background="#242424"
+                        Foreground="#EAEAEA"
+                        BorderBrush="#484848"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        Click="UpdateButton_Click"
+                        Margin="0,0,6,0"/>
+
+                <Button x:Name="CheckAiButton"
+                        Grid.Column="3"
                         Content="Проверить ИИ"
                         ToolTip="Проверить системный DNS для chatgpt.com, claude.ai, gemini.google.com, copilot.microsoft.com"
                         Style="{StaticResource SecondaryButtonStyle}"

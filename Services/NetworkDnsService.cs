@@ -78,6 +78,7 @@ namespace QuickDnsSwitcher.Services
                 var psi = new ProcessStartInfo
                 {
                     FileName = exePath,
+                    Arguments = "--wait-mutex",
                     UseShellExecute = true,
                     Verb = "runas"
                 };
