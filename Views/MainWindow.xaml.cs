@@ -24,6 +24,8 @@ namespace QuickDnsSwitcher.Views
         private readonly SemaphoreSlim _dnsOperationLock = new SemaphoreSlim(1, 1);
         private bool _isInitializing = true;
         private bool _forceExit;
+        private bool _isStatusExpanded;
+        private string _fullStatusMessage = string.Empty;
         private CancellationTokenSource? _testAllCts;
         private UpdateInfo? _pendingUpdate;
 
@@ -324,10 +326,59 @@ namespace QuickDnsSwitcher.Views
 
         private void SetStatus(string message, bool isError = false)
         {
-            StatusToastText.Text = message;
+            _fullStatusMessage = message ?? string.Empty;
+            string singleLine = _fullStatusMessage.Replace("\r", " ").Replace("\n", " ").Trim();
+
+            StatusToastText.Text = singleLine;
+            StatusToastText.ToolTip = _fullStatusMessage;
             StatusToastText.Foreground = isError
                 ? new SolidColorBrush(Color.FromRgb(248, 113, 113))
                 : new SolidColorBrush(Color.FromRgb(180, 180, 180));
+
+            StatusDetailBox.Text = _fullStatusMessage;
+            StatusDetailBox.Foreground = isError
+                ? new SolidColorBrush(Color.FromRgb(248, 113, 113))
+                : new SolidColorBrush(Color.FromRgb(212, 212, 212));
+
+            bool hasDetails = isError || _fullStatusMessage.Length > 60 || _fullStatusMessage.Contains('\n');
+            ExpandStatusButton.Visibility = hasDetails ? Visibility.Visible : Visibility.Collapsed;
+
+            if (!hasDetails && _isStatusExpanded)
+            {
+                SetStatusDetailExpanded(false);
+            }
+        }
+
+        private void SetStatusDetailExpanded(bool expanded)
+        {
+            _isStatusExpanded = expanded;
+            StatusDetailPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+            ExpandStatusChevron.Data = Geometry.Parse(expanded
+                ? "M 1 2.5 L 4.5 6 L 8 2.5"
+                : "M 1 6 L 4.5 2.5 L 8 6");
+        }
+
+        private void ToggleStatusDetail_Click(object sender, RoutedEventArgs e)
+        {
+            if (string.IsNullOrWhiteSpace(_fullStatusMessage))
+            {
+                return;
+            }
+
+            if (ExpandStatusButton.Visibility != Visibility.Visible && !_isStatusExpanded)
+            {
+                return;
+            }
+
+            SetStatusDetailExpanded(!_isStatusExpanded);
+        }
+
+        private void CopyStatusDetail_Click(object sender, RoutedEventArgs e)
+        {
+            if (!string.IsNullOrWhiteSpace(_fullStatusMessage))
+            {
+                Clipboard.SetText(_fullStatusMessage);
+            }
         }
 
         // ==================== UI EVENT HANDLERS ====================

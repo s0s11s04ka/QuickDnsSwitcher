@@ -9,6 +9,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.Win32;
 using QuickDnsSwitcher.Models;
@@ -259,90 +260,20 @@ namespace QuickDnsSwitcher.Services
             }
 
             string guidBrace = parsedGuid.ToString("B").ToUpperInvariant();
-            string escAdapter = EscapePowerShellSingleQuote(adapterName);
             string errFile = CreateTempErrorFilePath();
-            string escErrFile = EscapePowerShellSingleQuote(errFile);
+            string script = BuildApplyDnsScript(
+                adapterName,
+                guidBrace,
+                primaryV4,
+                secondaryV4,
+                primaryV6,
+                secondaryV6,
+                validDohUrl,
+                strictDohNoUdpFallback || profile.PreferDoH,
+                IsWindows11OrNewer(),
+                errFile);
 
-            var sb = new StringBuilder();
-            sb.AppendLine("$ErrorActionPreference = 'Stop'");
-            sb.AppendLine($"$adapter = '{escAdapter}'");
-            sb.AppendLine($"$errFile = '{escErrFile}'");
-            sb.AppendLine($"$dohBase = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\InterfaceSpecificParameters\\{guidBrace}\\DohInterfaceSettings'");
-            sb.AppendLine("try {");
-
-            if (IsWindows11OrNewer())
-            {
-                sb.AppendLine("  Remove-Item \"$dohBase\\Doh\\*\" -Recurse -Force -ErrorAction SilentlyContinue");
-                sb.AppendLine("  Remove-Item \"$dohBase\\Doh6\\*\" -Recurse -Force -ErrorAction SilentlyContinue");
-            }
-
-            if (!string.IsNullOrWhiteSpace(validDohUrl))
-            {
-                string escDoh = EscapePowerShellSingleQuote(validDohUrl);
-                bool strict = strictDohNoUdpFallback || profile.PreferDoH;
-                string udpFallback = strict ? "no" : "yes";
-                int dohFlags = strict ? 2 : 6;
-
-                var v4Ips = new List<string> { primaryV4 };
-                if (secondaryV4 != null)
-                {
-                    v4Ips.Add(secondaryV4);
-                }
-
-                var v6Ips = new List<string>();
-                if (primaryV6 != null)
-                {
-                    v6Ips.Add(primaryV6);
-                }
-                if (secondaryV6 != null)
-                {
-                    v6Ips.Add(secondaryV6);
-                }
-
-                foreach (var ip in v4Ips.Concat(v6Ips))
-                {
-                    sb.AppendLine($"  netsh dns delete encryption server={ip} 2>$null | Out-Null");
-                    sb.AppendLine($"  netsh dns add encryption server={ip} dohtemplate='{escDoh}' autoupgrade=yes udpfallback={udpFallback} 2>$null | Out-Null");
-                }
-
-                foreach (var ip in v4Ips)
-                {
-                    sb.AppendLine($"  $k = \"$dohBase\\Doh\\{ip}\"; New-Item -Path $k -Force | Out-Null; New-ItemProperty -Path $k -Name 'DohFlags' -Value {dohFlags} -PropertyType QWord -Force | Out-Null; New-ItemProperty -Path $k -Name 'DohTemplate' -Value '{escDoh}' -PropertyType String -Force | Out-Null");
-                }
-
-                foreach (var ip in v6Ips)
-                {
-                    sb.AppendLine($"  $k = \"$dohBase\\Doh6\\{ip}\"; New-Item -Path $k -Force | Out-Null; New-ItemProperty -Path $k -Name 'DohFlags' -Value {dohFlags} -PropertyType QWord -Force | Out-Null; New-ItemProperty -Path $k -Name 'DohTemplate' -Value '{escDoh}' -PropertyType String -Force | Out-Null");
-                }
-            }
-
-            AppendCheckedNetshCommand(sb, $"netsh interface ipv4 set dnsservers name=\"$adapter\" static {primaryV4} primary validate=no");
-
-            if (secondaryV4 != null)
-            {
-                AppendCheckedNetshCommand(sb, $"netsh interface ipv4 add dnsservers name=\"$adapter\" {secondaryV4} index=2 validate=no");
-            }
-
-            if (primaryV6 != null)
-            {
-                AppendCheckedNetshCommand(sb, $"netsh interface ipv6 set dnsservers name=\"$adapter\" static {primaryV6} primary validate=no");
-                if (secondaryV6 != null)
-                {
-                    AppendCheckedNetshCommand(sb, $"netsh interface ipv6 add dnsservers name=\"$adapter\" {secondaryV6} index=2 validate=no");
-                }
-            }
-            else
-            {
-                sb.AppendLine("  netsh interface ipv6 set dnsservers name=\"$adapter\" dhcp 2>$null | Out-Null");
-            }
-
-            sb.AppendLine("  ipconfig /flushdns | Out-Null");
-            sb.AppendLine("} catch {");
-            sb.AppendLine("  Set-Content -LiteralPath $errFile -Value $_.Exception.Message -Encoding UTF8 -ErrorAction SilentlyContinue");
-            sb.AppendLine("  exit 1");
-            sb.AppendLine("}");
-
-            var (ok, err) = await RunElevatedPowerShellAsync(sb.ToString(), errFile).ConfigureAwait(false);
+            var (ok, err) = await RunElevatedPowerShellAsync(script, errFile).ConfigureAwait(false);
             return ok
                 ? (true, $"Применён {profile.Name} ({adapterName})")
                 : (false, err);
@@ -362,17 +293,123 @@ namespace QuickDnsSwitcher.Services
             }
 
             string guidBrace = parsedGuid.ToString("B").ToUpperInvariant();
-            string escAdapter = EscapePowerShellSingleQuote(adapterName);
             string errFile = CreateTempErrorFilePath();
+            string script = BuildResetDhcpScript(adapterName, guidBrace, IsWindows11OrNewer(), errFile);
+
+            var (ok, err) = await RunElevatedPowerShellAsync(script, errFile).ConfigureAwait(false);
+            return ok
+                ? (true, $"DNS сброшен на DHCP ({adapterName})")
+                : (false, err);
+        }
+
+        internal static string BuildApplyDnsScript(
+            string adapterName,
+            string guidBrace,
+            string primaryV4,
+            string? secondaryV4,
+            string? primaryV6,
+            string? secondaryV6,
+            string? validDohUrl,
+            bool strictDoh,
+            bool isWindows11,
+            string errFile)
+        {
+            string escAdapter = EscapePowerShellSingleQuote(adapterName);
             string escErrFile = EscapePowerShellSingleQuote(errFile);
 
             var sb = new StringBuilder();
-            sb.AppendLine("$ErrorActionPreference = 'Stop'");
+            sb.AppendLine("$ErrorActionPreference = 'Continue'");
+            sb.AppendLine($"$adapter = '{escAdapter}'");
+            sb.AppendLine($"$errFile = '{escErrFile}'");
+            sb.AppendLine($"$dohBase = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\InterfaceSpecificParameters\\{guidBrace}\\DohInterfaceSettings'");
+            sb.AppendLine("try {");
+
+            if (isWindows11)
+            {
+                sb.AppendLine("  Remove-Item \"$dohBase\\Doh\\*\" -Recurse -Force -ErrorAction SilentlyContinue");
+                sb.AppendLine("  Remove-Item \"$dohBase\\Doh6\\*\" -Recurse -Force -ErrorAction SilentlyContinue");
+            }
+
+            if (!string.IsNullOrWhiteSpace(validDohUrl))
+            {
+                string escDoh = EscapePowerShellSingleQuote(validDohUrl);
+                string udpFallback = strictDoh ? "no" : "yes";
+                int dohFlags = strictDoh ? 2 : 6;
+
+                var v4Ips = new List<string> { primaryV4 };
+                if (!string.IsNullOrWhiteSpace(secondaryV4))
+                {
+                    v4Ips.Add(secondaryV4);
+                }
+
+                var v6Ips = new List<string>();
+                if (!string.IsNullOrWhiteSpace(primaryV6))
+                {
+                    v6Ips.Add(primaryV6);
+                }
+                if (!string.IsNullOrWhiteSpace(secondaryV6))
+                {
+                    v6Ips.Add(secondaryV6);
+                }
+
+                foreach (var ip in v4Ips.Concat(v6Ips))
+                {
+                    sb.AppendLine($"  netsh dns delete encryption server={ip} 2>$null | Out-Null");
+                    sb.AppendLine($"  netsh dns add encryption server={ip} dohtemplate='{escDoh}' autoupgrade=yes udpfallback={udpFallback} 2>$null | Out-Null");
+                }
+
+                foreach (var ip in v4Ips)
+                {
+                    sb.AppendLine($"  $k = \"$dohBase\\Doh\\{ip}\"; New-Item -Path $k -Force -ErrorAction Stop | Out-Null; New-ItemProperty -Path $k -Name 'DohFlags' -Value {dohFlags} -PropertyType QWord -Force -ErrorAction Stop | Out-Null; New-ItemProperty -Path $k -Name 'DohTemplate' -Value '{escDoh}' -PropertyType String -Force -ErrorAction Stop | Out-Null");
+                }
+
+                foreach (var ip in v6Ips)
+                {
+                    sb.AppendLine($"  $k = \"$dohBase\\Doh6\\{ip}\"; New-Item -Path $k -Force -ErrorAction Stop | Out-Null; New-ItemProperty -Path $k -Name 'DohFlags' -Value {dohFlags} -PropertyType QWord -Force -ErrorAction Stop | Out-Null; New-ItemProperty -Path $k -Name 'DohTemplate' -Value '{escDoh}' -PropertyType String -Force -ErrorAction Stop | Out-Null");
+                }
+            }
+
+            AppendCheckedNetshCommand(sb, $"netsh interface ipv4 set dnsservers name=\"$adapter\" static {primaryV4} primary validate=no");
+
+            if (!string.IsNullOrWhiteSpace(secondaryV4))
+            {
+                AppendCheckedNetshCommand(sb, $"netsh interface ipv4 add dnsservers name=\"$adapter\" {secondaryV4} index=2 validate=no");
+            }
+
+            if (!string.IsNullOrWhiteSpace(primaryV6))
+            {
+                AppendCheckedNetshCommand(sb, $"netsh interface ipv6 set dnsservers name=\"$adapter\" static {primaryV6} primary validate=no");
+                if (!string.IsNullOrWhiteSpace(secondaryV6))
+                {
+                    AppendCheckedNetshCommand(sb, $"netsh interface ipv6 add dnsservers name=\"$adapter\" {secondaryV6} index=2 validate=no");
+                }
+            }
+            else
+            {
+                sb.AppendLine("  netsh interface ipv6 set dnsservers name=\"$adapter\" dhcp 2>$null | Out-Null");
+            }
+
+            sb.AppendLine("  ipconfig /flushdns | Out-Null");
+            sb.AppendLine("} catch {");
+            sb.AppendLine("  Set-Content -LiteralPath $errFile -Value $_.Exception.Message -Encoding UTF8 -ErrorAction SilentlyContinue");
+            sb.AppendLine("  exit 1");
+            sb.AppendLine("}");
+
+            return sb.ToString();
+        }
+
+        internal static string BuildResetDhcpScript(string adapterName, string guidBrace, bool isWindows11, string errFile)
+        {
+            string escAdapter = EscapePowerShellSingleQuote(adapterName);
+            string escErrFile = EscapePowerShellSingleQuote(errFile);
+
+            var sb = new StringBuilder();
+            sb.AppendLine("$ErrorActionPreference = 'Continue'");
             sb.AppendLine($"$adapter = '{escAdapter}'");
             sb.AppendLine($"$errFile = '{escErrFile}'");
             sb.AppendLine("try {");
 
-            if (IsWindows11OrNewer())
+            if (isWindows11)
             {
                 sb.AppendLine($"  $dohBase = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\InterfaceSpecificParameters\\{guidBrace}\\DohInterfaceSettings'");
                 sb.AppendLine("  Remove-Item \"$dohBase\\Doh\\*\" -Recurse -Force -ErrorAction SilentlyContinue");
@@ -387,10 +424,7 @@ namespace QuickDnsSwitcher.Services
             sb.AppendLine("  exit 1");
             sb.AppendLine("}");
 
-            var (ok, err) = await RunElevatedPowerShellAsync(sb.ToString(), errFile).ConfigureAwait(false);
-            return ok
-                ? (true, $"DNS сброшен на DHCP ({adapterName})")
-                : (false, err);
+            return sb.ToString();
         }
 
         public static async Task<(bool Success, string Message)> FlushDnsCacheAsync()
@@ -427,7 +461,34 @@ namespace QuickDnsSwitcher.Services
         private static void AppendCheckedNetshCommand(StringBuilder sb, string netshCmd)
         {
             sb.AppendLine($"  $out = (& {netshCmd} 2>&1 | Out-String)");
-            sb.AppendLine("  if ($LASTEXITCODE -ne 0) { throw \"netsh завершился с кодом $LASTEXITCODE: $($out.Trim())\" }");
+            sb.AppendLine("  if ($LASTEXITCODE -ne 0) { throw \"netsh завершился с кодом ${LASTEXITCODE}: $($out.Trim())\" }");
+        }
+
+        internal static string CleanPowerShellError(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return string.Empty;
+            }
+
+            string text = raw.Trim();
+            if (text.StartsWith("#< CLIXML", StringComparison.OrdinalIgnoreCase))
+            {
+                int firstTag = text.IndexOf('<', 9);
+                if (firstTag >= 0)
+                {
+                    text = text.Substring(firstTag);
+                }
+                text = Regex.Replace(text, "<[^>]+>", " ");
+                text = WebUtility.HtmlDecode(text);
+                text = text.Replace("_x000D__x000A_", "\n")
+                           .Replace("_x000A_", "\n")
+                           .Replace("_x000D_", "");
+                text = Regex.Replace(text, @"[ \t]{2,}", " ");
+                text = Regex.Replace(text, @"\n{2,}", "\n");
+            }
+
+            return text.Trim();
         }
 
         private static string CreateTempErrorFilePath()
@@ -454,7 +515,7 @@ namespace QuickDnsSwitcher.Services
                 var psi = new ProcessStartInfo
                 {
                     FileName = "powershell.exe",
-                    Arguments = $"-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {encoded}",
+                    Arguments = $"-NoProfile -NonInteractive -OutputFormat Text -WindowStyle Hidden -EncodedCommand {encoded}",
                     UseShellExecute = !isAdmin,
                     Verb = isAdmin ? string.Empty : "runas",
                     CreateNoWindow = true,
@@ -491,8 +552,8 @@ namespace QuickDnsSwitcher.Services
                 }
 
                 string details = !string.IsNullOrWhiteSpace(fileErr)
-                    ? fileErr
-                    : (!string.IsNullOrWhiteSpace(stderr) ? stderr.Trim() : $"Команда завершилась с кодом {proc.ExitCode}.");
+                    ? CleanPowerShellError(fileErr)
+                    : (!string.IsNullOrWhiteSpace(stderr) ? CleanPowerShellError(stderr) : $"Команда завершилась с кодом {proc.ExitCode}.");
 
                 return (false, details);
             }

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using QuickDnsSwitcher.Models;
 using QuickDnsSwitcher.Services;
 using Xunit;
@@ -135,6 +136,73 @@ public class NetworkAndValidationTests
             if (File.Exists(tempFile))
             {
                 File.Delete(tempFile);
+            }
+        }
+    }
+
+    [Fact]
+    public void GeneratedPowerShellScripts_HaveZeroSyntaxErrors()
+    {
+        string applyScript = NetworkDnsService.BuildApplyDnsScript(
+            adapterName: "Wi-Fi 'Home' [1]",
+            guidBrace: "{89F4D3C4-2553-43CE-97E3-89AD4987611B}",
+            primaryV4: "1.1.1.1",
+            secondaryV4: "1.0.0.1",
+            primaryV6: "2606:4700:4700::1111",
+            secondaryV6: "2606:4700:4700::1001",
+            validDohUrl: "https://cloudflare-dns.com/dns-query",
+            strictDoh: true,
+            isWindows11: true,
+            errFile: @"C:\Users\test\AppData\Local\QuickDnsSwitcher\err.txt");
+
+        string resetScript = NetworkDnsService.BuildResetDhcpScript(
+            adapterName: "ZeroTier One [166359304eea91c8]",
+            guidBrace: "{89F4D3C4-2553-43CE-97E3-89AD4987611B}",
+            isWindows11: true,
+            errFile: @"C:\Users\test\AppData\Local\QuickDnsSwitcher\err.txt");
+
+        AssertNoPowerShellSyntaxErrors(applyScript);
+        AssertNoPowerShellSyntaxErrors(resetScript);
+    }
+
+    [Fact]
+    public void CleanPowerShellError_StripsClixmlAndDecodesNewlines()
+    {
+        string clixml = "#< CLIXML\r\n<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><S S=\"Error\">netsh failed_x000D__x000A_</S><S S=\"Error\">code 1</S></Objs>";
+        string cleaned = NetworkDnsService.CleanPowerShellError(clixml);
+
+        Assert.DoesNotContain("CLIXML", cleaned);
+        Assert.DoesNotContain("<Objs", cleaned);
+        Assert.DoesNotContain("_x000D_", cleaned);
+        Assert.Contains("netsh failed", cleaned);
+        Assert.Contains("code 1", cleaned);
+    }
+
+    private static void AssertNoPowerShellSyntaxErrors(string script)
+    {
+        string tempScript = Path.Combine(Path.GetTempPath(), $"qds_ast_{Guid.NewGuid():N}.ps1");
+        try
+        {
+            File.WriteAllText(tempScript, script);
+            string checkCmd = $"$errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('{tempScript.Replace("'", "''")}', [ref]$null, [ref]$errs); if ($errs.Count -gt 0) {{ $errs | ForEach-Object {{ Write-Error $_.Message }}; exit 1 }}";
+            var psi = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -NonInteractive -Command \"{checkCmd}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardError = true
+            };
+            using var proc = Process.Start(psi)!;
+            string err = proc.StandardError.ReadToEnd();
+            proc.WaitForExit();
+            Assert.True(proc.ExitCode == 0, $"PowerShell syntax error: {err}");
+        }
+        finally
+        {
+            if (File.Exists(tempScript))
+            {
+                File.Delete(tempScript);
             }
         }
     }
