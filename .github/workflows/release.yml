@@ -81,14 +81,14 @@ jobs:
           @"
           ## QuickDnsSwitcher $($env:GITHUB_REF_NAME)
 
-          - **\`QuickDnsSwitcher.exe\`** (~68 MB) — автономная portable-сборка (.NET 8 уже встроен, ничего устанавливать не нужно).
-          - **\`QuickDnsSwitcher-lite.exe\`** (~1–2 MB) — облегчённая сборка (требуется установленный .NET 8 Desktop Runtime x64).
+          - **QuickDnsSwitcher.exe** (~68 MB) — автономная portable-сборка (.NET 8 уже встроен, ничего устанавливать не нужно).
+          - **QuickDnsSwitcher-lite.exe** (~1–2 MB) — облегчённая сборка (требуется установленный .NET 8 Desktop Runtime x64).
 
           ### Контрольные суммы (SHA256)
-          \`\`\`
+          ``````
           $portableHash  QuickDnsSwitcher.exe
           $liteHash  QuickDnsSwitcher-lite.exe
-          \`\`\`
+          ``````
           "@ | Out-File -FilePath .\publish\release-body.md -Encoding utf8
 
       - name: Create GitHub Release
