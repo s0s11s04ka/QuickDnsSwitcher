@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Win32;
@@ -26,20 +27,36 @@ namespace QuickDnsSwitcher.Services
 
         public static AppSettings Load()
         {
+            var primary = TryLoadFromPath(SettingsFilePath);
+            if (primary != null)
+            {
+                return primary;
+            }
+
+            var backup = TryLoadFromPath(SettingsFilePath + ".bak");
+            if (backup != null)
+            {
+                return backup;
+            }
+
+            return new AppSettings();
+        }
+
+        private static AppSettings? TryLoadFromPath(string path)
+        {
             try
             {
-                if (!File.Exists(SettingsFilePath))
+                if (!File.Exists(path))
                 {
-                    return new AppSettings();
+                    return null;
                 }
 
-                string json = File.ReadAllText(SettingsFilePath);
-                var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
-                return loaded ?? new AppSettings();
+                string json = File.ReadAllText(path, Encoding.UTF8);
+                return JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
             }
             catch
             {
-                return new AppSettings();
+                return null;
             }
         }
 
@@ -47,55 +64,50 @@ namespace QuickDnsSwitcher.Services
         {
             Directory.CreateDirectory(SettingsDirectory);
             string json = JsonSerializer.Serialize(settings, JsonOptions);
-            File.WriteAllText(SettingsFilePath, json);
+            byte[] bytes = Encoding.UTF8.GetBytes(json);
+
+            string tmpPath = SettingsFilePath + ".tmp";
+            string bakPath = SettingsFilePath + ".bak";
+
+            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(flushToDisk: true);
+            }
+
+            if (File.Exists(SettingsFilePath))
+            {
+                try
+                {
+                    File.Copy(SettingsFilePath, bakPath, overwrite: true);
+                }
+                catch
+                {
+                    // Backup failure should not block saving primary settings.
+                }
+            }
+
+            File.Move(tmpPath, SettingsFilePath, overwrite: true);
         }
 
         public static void ExportProfiles(string filePath, IEnumerable<DnsProfile> profiles)
         {
             string json = JsonSerializer.Serialize(profiles, JsonOptions);
-            File.WriteAllText(filePath, json);
+            File.WriteAllText(filePath, json, Encoding.UTF8);
         }
 
         public static List<DnsProfile> ImportProfiles(string filePath)
         {
-            string json = File.ReadAllText(filePath);
+            string json = File.ReadAllText(filePath, Encoding.UTF8);
             var profiles = JsonSerializer.Deserialize<List<DnsProfile>>(json, JsonOptions) ?? new List<DnsProfile>();
             var valid = new List<DnsProfile>();
 
             foreach (var p in profiles)
             {
-                if (string.IsNullOrWhiteSpace(p.Name) || !NetworkDnsService.IsValidIpv4(p.PrimaryIpv4))
+                if (!ProfileValidator.ValidateAndNormalizeProfile(p, out _))
                 {
                     continue;
                 }
-
-                if (!string.IsNullOrWhiteSpace(p.SecondaryIpv4) && !NetworkDnsService.IsValidIpv4(p.SecondaryIpv4))
-                {
-                    continue;
-                }
-
-                if (!string.IsNullOrWhiteSpace(p.PrimaryIpv6) && !NetworkDnsService.IsValidIpv6(p.PrimaryIpv6))
-                {
-                    continue;
-                }
-
-                if (!string.IsNullOrWhiteSpace(p.SecondaryIpv6) && !NetworkDnsService.IsValidIpv6(p.SecondaryIpv6))
-                {
-                    continue;
-                }
-
-                if (!string.IsNullOrWhiteSpace(p.DohUrl) && !NetworkDnsService.IsValidDohUrl(p.DohUrl))
-                {
-                    continue;
-                }
-
-                p.Name = p.Name.Trim();
-                p.PrimaryIpv4 = p.PrimaryIpv4.Trim();
-                p.SecondaryIpv4 = p.SecondaryIpv4?.Trim() ?? string.Empty;
-                p.PrimaryIpv6 = p.PrimaryIpv6?.Trim() ?? string.Empty;
-                p.SecondaryIpv6 = p.SecondaryIpv6?.Trim() ?? string.Empty;
-                p.DohUrl = p.DohUrl?.Trim() ?? string.Empty;
-                p.DotHost = p.DotHost?.Trim() ?? string.Empty;
 
                 if (string.IsNullOrWhiteSpace(p.Id))
                 {
@@ -111,6 +123,43 @@ namespace QuickDnsSwitcher.Services
             }
 
             return valid;
+        }
+
+        public static bool IsAutoStartEnabled(bool syncPathIfEnabled = true)
+        {
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(AutoStartRegKey, writable: syncPathIfEnabled);
+                if (key == null)
+                {
+                    return false;
+                }
+
+                var rawValue = key.GetValue(AutoStartAppName) as string;
+                if (string.IsNullOrWhiteSpace(rawValue))
+                {
+                    return false;
+                }
+
+                if (syncPathIfEnabled)
+                {
+                    string? exePath = Environment.ProcessPath;
+                    if (!string.IsNullOrWhiteSpace(exePath))
+                    {
+                        string expectedValue = $"\"{exePath}\" --minimized";
+                        if (!string.Equals(rawValue.Trim(), expectedValue, StringComparison.OrdinalIgnoreCase))
+                        {
+                            key.SetValue(AutoStartAppName, expectedValue);
+                        }
+                    }
+                }
+
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         public static bool SetAutoStart(bool enable)

@@ -1,7 +1,6 @@
 using System;
-using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,22 +10,20 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
-using QuickDnsSwitcher.Data;
 using QuickDnsSwitcher.Helpers;
 using QuickDnsSwitcher.Models;
 using QuickDnsSwitcher.Services;
+using QuickDnsSwitcher.ViewModels;
 
 namespace QuickDnsSwitcher.Views
 {
     public partial class MainWindow : Window
     {
-        private readonly AppSettings _settings;
-        private readonly List<DnsProfile> _allProfiles = new List<DnsProfile>();
-        private readonly ObservableCollection<DnsProfile> _filteredProfiles = new ObservableCollection<DnsProfile>();
+        private readonly MainViewModel _vm;
         private readonly TrayIconService _trayService;
+        private readonly SemaphoreSlim _dnsOperationLock = new SemaphoreSlim(1, 1);
         private bool _isInitializing = true;
         private bool _forceExit;
-        private bool _sortByPing;
         private CancellationTokenSource? _testAllCts;
         private UpdateInfo? _pendingUpdate;
 
@@ -36,8 +33,8 @@ namespace QuickDnsSwitcher.Views
             DarkTitleBarHelper.ApplyDarkTitleBar(this);
             Title = $"QuickDnsSwitcher {UpdateService.GetCurrentVersionDisplay()}";
 
-            _settings = ProfileStorageService.Load();
-            ProfilesItemsControl.ItemsSource = _filteredProfiles;
+            _vm = new MainViewModel();
+            ProfilesItemsControl.ItemsSource = _vm.FilteredProfiles;
 
             _trayService = new TrayIconService();
             _trayService.ShowWindowRequested += ShowAndActivateWindow;
@@ -47,7 +44,7 @@ namespace QuickDnsSwitcher.Views
             _trayService.ExitRequested += ExitApplication;
 
             LoadSettingsToUi();
-            LoadProfiles();
+            UpdateCategoryCounts();
             UpdateAdminBadge();
             RefreshAdapters();
             ApplyFilters();
@@ -75,47 +72,17 @@ namespace QuickDnsSwitcher.Views
             }
             else
             {
-                EnableDohCheck.IsChecked = _settings.EnableWindowsDoh;
-                StrictDohCheck.IsChecked = _settings.StrictDohNoUdpFallback;
+                EnableDohCheck.IsChecked = _vm.Settings.EnableWindowsDoh;
+                StrictDohCheck.IsChecked = _vm.Settings.StrictDohNoUdpFallback;
             }
 
-            MinimizeToTrayCheck.IsChecked = _settings.MinimizeToTray;
-            AutoStartCheck.IsChecked = _settings.AutoStartWithWindows;
-            ShowVirtualCheck.IsChecked = _settings.ShowVirtualAdapters;
-        }
+            MinimizeToTrayCheck.IsChecked = _vm.Settings.MinimizeToTray;
 
-        private void LoadProfiles()
-        {
-            _allProfiles.Clear();
-            var favSet = new HashSet<string>(_settings.FavoriteIds, StringComparer.OrdinalIgnoreCase);
+            bool actualAutoStart = ProfileStorageService.IsAutoStartEnabled(syncPathIfEnabled: true);
+            _vm.Settings.AutoStartWithWindows = actualAutoStart;
+            AutoStartCheck.IsChecked = actualAutoStart;
 
-            foreach (var preset in PresetCatalog.GetDefaultPresets())
-            {
-                if (_settings.IpOverrides.TryGetValue(preset.Id, out var ov))
-                {
-                    if (!string.IsNullOrWhiteSpace(ov.PrimaryIpv4))
-                    {
-                        preset.PrimaryIpv4 = ov.PrimaryIpv4;
-                    }
-                    if (!string.IsNullOrWhiteSpace(ov.SecondaryIpv4))
-                    {
-                        preset.SecondaryIpv4 = ov.SecondaryIpv4;
-                    }
-                }
-
-                preset.IsFavorite = favSet.Contains(preset.Id);
-                _allProfiles.Add(preset);
-            }
-
-            foreach (var custom in _settings.CustomProfiles)
-            {
-                var copy = custom.Clone();
-                copy.IsCustom = true;
-                copy.IsFavorite = favSet.Contains(copy.Id);
-                _allProfiles.Add(copy);
-            }
-
-            UpdateCategoryCounts();
+            ShowVirtualCheck.IsChecked = _vm.Settings.ShowVirtualAdapters;
         }
 
         private void UpdateAdminBadge()
@@ -131,8 +98,8 @@ namespace QuickDnsSwitcher.Views
 
         private void RefreshAdapters()
         {
-            var prevName = (AdapterComboBox.SelectedItem as NetworkAdapterInfo)?.Name ?? _settings.LastSelectedAdapter;
-            var adapters = NetworkDnsService.GetAdapters(_settings.ShowVirtualAdapters);
+            var prevName = (AdapterComboBox.SelectedItem as NetworkAdapterInfo)?.Name ?? _vm.Settings.LastSelectedAdapter;
+            var adapters = NetworkDnsService.GetAdapters(_vm.Settings.ShowVirtualAdapters);
 
             AdapterComboBox.ItemsSource = adapters;
             if (adapters.Count > 0)
@@ -152,7 +119,7 @@ namespace QuickDnsSwitcher.Views
         private void UpdateActiveDnsState()
         {
             var adapter = SelectedAdapter;
-            foreach (var p in _allProfiles)
+            foreach (var p in _vm.AllProfiles)
             {
                 p.IsActive = false;
             }
@@ -160,8 +127,9 @@ namespace QuickDnsSwitcher.Views
             if (adapter == null)
             {
                 ActiveDnsText.Text = "Нет активных адаптеров";
+                ActiveDnsText.ToolTip = null;
                 ActiveStatusDot.Fill = new SolidColorBrush(Color.FromRgb(248, 113, 113));
-                _trayService.RebuildMenu(_allProfiles, "Нет адаптера", TrayBadgeState.Dhcp);
+                _trayService.RebuildMenu(_vm.AllProfiles, "Нет адаптера", TrayBadgeState.Dhcp);
                 return;
             }
 
@@ -170,7 +138,7 @@ namespace QuickDnsSwitcher.Views
 
             if (!adapter.IsDhcpDns && !string.IsNullOrWhiteSpace(currentPrimary))
             {
-                activeProfile = _allProfiles.FirstOrDefault(p =>
+                activeProfile = _vm.AllProfiles.FirstOrDefault(p =>
                     string.Equals(p.PrimaryIpv4, currentPrimary, StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(p.SecondaryIpv4, currentPrimary, StringComparison.OrdinalIgnoreCase));
             }
@@ -182,27 +150,40 @@ namespace QuickDnsSwitcher.Views
                 ? string.Empty
                 : (adapter.IsDohActive ? " · DoH" : " · UDP");
 
+            bool ipv6LeakRisk = activeProfile != null &&
+                                string.IsNullOrWhiteSpace(activeProfile.PrimaryIpv6) &&
+                                adapter.HasActiveIpv6Dns;
+
+            string ipv6WarningTag = ipv6LeakRisk ? " · ⚠ IPv6 DNS" : string.Empty;
+
             if (activeProfile != null)
             {
                 activeProfile.IsActive = true;
-                ActiveDnsText.Text = $"{activeProfile.Name} · {adapter.CurrentDnsSummary}{dohTag}";
+                ActiveDnsText.Text = $"{activeProfile.Name} · {adapter.CurrentDnsSummary}{dohTag}{ipv6WarningTag}";
 
-                if (activeProfile.Category == DnsCategory.SmartAi)
+                if (ipv6LeakRisk)
                 {
-                    ActiveStatusDot.Fill = new SolidColorBrush(Color.FromRgb(74, 222, 128));
-                    badgeState = TrayBadgeState.SmartAi;
+                    ActiveDnsText.ToolTip = $"Внимание: на адаптере активен IPv6 DNS ({adapter.Ipv6DnsSummary}) — запросы могут обходить IPv4-профиль.";
+                    ActiveStatusDot.Fill = new SolidColorBrush(Color.FromRgb(245, 158, 11));
                 }
                 else
                 {
-                    ActiveStatusDot.Fill = new SolidColorBrush(Color.FromRgb(229, 229, 229));
-                    badgeState = TrayBadgeState.Public;
+                    ActiveDnsText.ToolTip = adapter.HasActiveIpv6Dns ? $"IPv6 DNS: {adapter.Ipv6DnsSummary}" : null;
+                    ActiveStatusDot.Fill = activeProfile.Category == DnsCategory.SmartAi
+                        ? new SolidColorBrush(Color.FromRgb(74, 222, 128))
+                        : new SolidColorBrush(Color.FromRgb(229, 229, 229));
                 }
+
+                badgeState = activeProfile.Category == DnsCategory.SmartAi
+                    ? TrayBadgeState.SmartAi
+                    : TrayBadgeState.Public;
 
                 trayStatus = $"{activeProfile.Name} ({currentPrimary}){dohTag}";
             }
             else if (adapter.IsDhcpDns)
             {
                 ActiveDnsText.Text = adapter.CurrentDnsSummary;
+                ActiveDnsText.ToolTip = adapter.HasActiveIpv6Dns ? $"IPv6 DNS: {adapter.Ipv6DnsSummary}" : null;
                 ActiveStatusDot.Fill = new SolidColorBrush(Color.FromRgb(102, 102, 102));
                 badgeState = TrayBadgeState.Dhcp;
                 trayStatus = "DHCP (Авто)";
@@ -210,140 +191,135 @@ namespace QuickDnsSwitcher.Views
             else
             {
                 ActiveDnsText.Text = $"{adapter.CurrentDnsSummary}{dohTag}";
+                ActiveDnsText.ToolTip = adapter.HasActiveIpv6Dns ? $"IPv6 DNS: {adapter.Ipv6DnsSummary}" : null;
                 ActiveStatusDot.Fill = new SolidColorBrush(Color.FromRgb(229, 229, 229));
                 badgeState = TrayBadgeState.Public;
                 trayStatus = $"{currentPrimary}{dohTag}";
             }
 
-            _trayService.RebuildMenu(_allProfiles, trayStatus, badgeState);
+            _trayService.RebuildMenu(_vm.AllProfiles, trayStatus, badgeState);
         }
 
         private void UpdateCategoryCounts()
         {
-            CatAllText.Text = $"Все ({_allProfiles.Count})";
-            CatFavoritesText.Text = $"Избранное ({_allProfiles.Count(p => p.IsFavorite)})";
-            CatSmartAiText.Text = $"Smart DNS ({_allProfiles.Count(p => p.Category == DnsCategory.SmartAi)})";
-            CatPublicText.Text = $"Публичные ({_allProfiles.Count(p => p.Category == DnsCategory.Public)})";
-            CatPrivacyText.Text = $"AdBlock ({_allProfiles.Count(p => p.Category == DnsCategory.PrivacyAdBlock)})";
-            CatCustomText.Text = $"Мои профили ({_allProfiles.Count(p => p.IsCustom)})";
+            var (all, fav, smart, pub, priv, custom) = _vm.GetCategoryCounts();
+            CatAllText.Text = $"Все ({all})";
+            CatFavoritesText.Text = $"Избранное ({fav})";
+            CatSmartAiText.Text = $"Smart DNS ({smart})";
+            CatPublicText.Text = $"Публичные ({pub})";
+            CatPrivacyText.Text = $"AdBlock ({priv})";
+            CatCustomText.Text = $"Мои профили ({custom})";
         }
 
         private void ApplyFilters()
         {
-            if (_filteredProfiles == null)
+            if (_vm == null)
             {
                 return;
             }
 
-            string query = SearchBox?.Text?.Trim() ?? string.Empty;
+            _vm.ActiveCategory = CatFavorites.IsChecked == true ? ProfileFilterCategory.Favorites
+                : CatSmartAi.IsChecked == true ? ProfileFilterCategory.SmartAi
+                : CatPublic.IsChecked == true ? ProfileFilterCategory.Public
+                : CatPrivacy.IsChecked == true ? ProfileFilterCategory.PrivacyAdBlock
+                : CatCustom.IsChecked == true ? ProfileFilterCategory.Custom
+                : ProfileFilterCategory.All;
 
-            IEnumerable<DnsProfile> seq = _allProfiles;
+            _vm.SearchQuery = SearchBox?.Text ?? string.Empty;
+            _vm.ApplyFilters();
 
-            if (CatFavorites.IsChecked == true)
-            {
-                seq = seq.Where(p => p.IsFavorite);
-            }
-            else if (CatSmartAi.IsChecked == true)
-            {
-                seq = seq.Where(p => p.Category == DnsCategory.SmartAi);
-            }
-            else if (CatPublic.IsChecked == true)
-            {
-                seq = seq.Where(p => p.Category == DnsCategory.Public);
-            }
-            else if (CatPrivacy.IsChecked == true)
-            {
-                seq = seq.Where(p => p.Category == DnsCategory.PrivacyAdBlock);
-            }
-            else if (CatCustom.IsChecked == true)
-            {
-                seq = seq.Where(p => p.IsCustom);
-            }
-
-            if (!string.IsNullOrWhiteSpace(query))
-            {
-                seq = seq.Where(p =>
-                    p.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                    p.Description.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                    p.PrimaryIpv4.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                    p.SecondaryIpv4.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                    p.DohUrl.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                    p.DotHost.Contains(query, StringComparison.OrdinalIgnoreCase));
-            }
-
-            if (_sortByPing)
-            {
-                seq = seq
-                    .OrderBy(p => p.LatencyMs.HasValue ? 0 : 1)
-                    .ThenBy(p => p.LatencyMs ?? int.MaxValue);
-            }
-
-            _filteredProfiles.Clear();
-            foreach (var item in seq)
-            {
-                _filteredProfiles.Add(item);
-            }
-
-            EmptyPlaceholder.Visibility = _filteredProfiles.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            EmptyPlaceholder.Visibility = _vm.FilteredProfiles.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private async Task ApplyProfileAsync(DnsProfile profile)
         {
-            var adapter = SelectedAdapter;
-            if (adapter == null)
+            if (!await _dnsOperationLock.WaitAsync(0))
             {
-                SetStatus("Нет активного сетевого адаптера", isError: true);
+                SetStatus("Подождите завершения текущей операции DNS...");
                 return;
             }
 
-            SetStatus($"Применяю {profile.Name}...");
-            var (ok, msg) = await NetworkDnsService.ApplyDnsProfileAsync(
-                adapter.Name,
-                adapter.Id,
-                profile,
-                _settings.EnableWindowsDoh,
-                _settings.StrictDohNoUdpFallback);
-
-            SetStatus(msg, isError: !ok);
-            RefreshAdapters();
-
-            if (ok && !IsVisible)
+            try
             {
-                _trayService.ShowNotification("DNS переключён", $"{profile.Name} ({profile.PrimaryIpv4})");
+                var adapter = SelectedAdapter;
+                if (adapter == null)
+                {
+                    SetStatus("Нет активного сетевого адаптера", isError: true);
+                    return;
+                }
+
+                SetStatus($"Применяю {profile.Name}...");
+                var (ok, msg) = await NetworkDnsService.ApplyDnsProfileAsync(
+                    adapter.Name,
+                    adapter.Id,
+                    profile,
+                    _vm.Settings.EnableWindowsDoh,
+                    _vm.Settings.StrictDohNoUdpFallback);
+
+                SetStatus(msg, isError: !ok);
+                RefreshAdapters();
+
+                if (ok && !IsVisible)
+                {
+                    _trayService.ShowNotification("DNS переключён", $"{profile.Name} ({profile.PrimaryIpv4})");
+                }
+            }
+            finally
+            {
+                _dnsOperationLock.Release();
             }
         }
 
         private async Task ResetDhcpAsync()
         {
-            var adapter = SelectedAdapter;
-            if (adapter == null)
+            if (!await _dnsOperationLock.WaitAsync(0))
             {
-                SetStatus("Нет активного сетевого адаптера", isError: true);
+                SetStatus("Подождите завершения текущей операции DNS...");
                 return;
             }
 
-            SetStatus($"Сброс DNS на DHCP ({adapter.Name})...");
-            var (ok, msg) = await NetworkDnsService.ResetToDhcpAsync(adapter.Name, adapter.Id);
-            SetStatus(msg, isError: !ok);
-            RefreshAdapters();
-
-            if (ok && !IsVisible)
+            try
             {
-                _trayService.ShowNotification("DNS сброшен", $"Включён DHCP для {adapter.Name}");
+                var adapter = SelectedAdapter;
+                if (adapter == null)
+                {
+                    SetStatus("Нет активного сетевого адаптера", isError: true);
+                    return;
+                }
+
+                SetStatus($"Сброс DNS на DHCP ({adapter.Name})...");
+                var (ok, msg) = await NetworkDnsService.ResetToDhcpAsync(adapter.Name, adapter.Id);
+                SetStatus(msg, isError: !ok);
+                RefreshAdapters();
+
+                if (ok && !IsVisible)
+                {
+                    _trayService.ShowNotification("DNS сброшен", $"Включён DHCP для {adapter.Name}");
+                }
+            }
+            finally
+            {
+                _dnsOperationLock.Release();
             }
         }
 
         private async Task FlushDnsAsync()
         {
-            var (ok, msg) = await NetworkDnsService.FlushDnsCacheAsync();
-            SetStatus(msg, isError: !ok);
-        }
+            if (!await _dnsOperationLock.WaitAsync(0))
+            {
+                SetStatus("Подождите завершения текущей операции DNS...");
+                return;
+            }
 
-        private void SaveSettings()
-        {
-            _settings.FavoriteIds = _allProfiles.Where(p => p.IsFavorite).Select(p => p.Id).ToList();
-            _settings.CustomProfiles = _allProfiles.Where(p => p.IsCustom).Select(p => p.Clone()).ToList();
-            ProfileStorageService.Save(_settings);
+            try
+            {
+                var (ok, msg) = await NetworkDnsService.FlushDnsCacheAsync();
+                SetStatus(msg, isError: !ok);
+            }
+            finally
+            {
+                _dnsOperationLock.Release();
+            }
         }
 
         private void SetStatus(string message, bool isError = false)
@@ -356,12 +332,33 @@ namespace QuickDnsSwitcher.Views
 
         // ==================== UI EVENT HANDLERS ====================
 
+        private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.F && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+            {
+                SearchBox.Focus();
+                SearchBox.SelectAll();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Escape && !string.IsNullOrEmpty(SearchBox.Text))
+            {
+                SearchBox.Clear();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.F5)
+            {
+                RefreshAdapters();
+                SetStatus("Список адаптеров обновлён");
+                e.Handled = true;
+            }
+        }
+
         private void AdapterComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (SelectedAdapter != null && !_isInitializing)
             {
-                _settings.LastSelectedAdapter = SelectedAdapter.Name;
-                ProfileStorageService.Save(_settings);
+                _vm.Settings.LastSelectedAdapter = SelectedAdapter.Name;
+                ProfileStorageService.Save(_vm.Settings);
             }
             UpdateActiveDnsState();
         }
@@ -380,11 +377,9 @@ namespace QuickDnsSwitcher.Views
         {
             if (_testAllCts != null)
             {
+                TestAllButton.IsEnabled = false;
                 _testAllCts.Cancel();
-                _testAllCts.Dispose();
-                _testAllCts = null;
-                TestAllButton.Content = "Тест";
-                SetStatus("Проверка остановлена");
+                SetStatus("Останавливаю проверку...");
                 return;
             }
 
@@ -392,7 +387,7 @@ namespace QuickDnsSwitcher.Views
             var token = _testAllCts.Token;
             TestAllButton.Content = "Стоп";
 
-            var targets = _filteredProfiles.ToList();
+            var targets = _vm.FilteredProfiles.ToList();
             SetStatus($"Проверка {targets.Count} серверов...");
 
             try
@@ -414,18 +409,19 @@ namespace QuickDnsSwitcher.Views
                 int okCount = targets.Count(p => p.TestState is DnsTestState.Good or DnsTestState.Medium);
                 SetStatus($"Доступно {okCount} из {targets.Count}");
 
-                if (_sortByPing)
+                if (_vm.SortByPing)
                 {
                     ApplyFilters();
                 }
             }
             catch (OperationCanceledException)
             {
-                // Cancelled by user
+                SetStatus("Проверка остановлена");
             }
             finally
             {
                 TestAllButton.Content = "Тест";
+                TestAllButton.IsEnabled = true;
                 _testAllCts?.Dispose();
                 _testAllCts = null;
             }
@@ -433,15 +429,15 @@ namespace QuickDnsSwitcher.Views
 
         private void SortByPing_Click(object sender, RoutedEventArgs e)
         {
-            _sortByPing = !_sortByPing;
-            SortPingButton.Background = new SolidColorBrush(_sortByPing
+            _vm.SortByPing = !_vm.SortByPing;
+            SortPingButton.Background = new SolidColorBrush(_vm.SortByPing
                 ? Color.FromRgb(42, 42, 42)
                 : Color.FromRgb(30, 30, 30));
-            SortPingButton.BorderBrush = new SolidColorBrush(_sortByPing
+            SortPingButton.BorderBrush = new SolidColorBrush(_vm.SortByPing
                 ? Color.FromRgb(90, 90, 90)
                 : Color.FromRgb(46, 46, 46));
             ApplyFilters();
-            SetStatus(_sortByPing ? "Сортировка по пингу включена" : "Стандартный порядок");
+            SetStatus(_vm.SortByPing ? "Сортировка по пингу включена" : "Стандартный порядок");
         }
 
         private async void RefreshSmartIps_Click(object sender, RoutedEventArgs e)
@@ -451,10 +447,10 @@ namespace QuickDnsSwitcher.Views
 
             try
             {
-                var (count, names) = await SmartDnsRefresher.RefreshSmartDnsIpsAsync(_allProfiles, _settings);
+                var (count, names) = await SmartDnsRefresher.RefreshSmartDnsIpsAsync(_vm.AllProfiles, _vm.Settings);
                 if (count > 0)
                 {
-                    ProfileStorageService.Save(_settings);
+                    ProfileStorageService.Save(_vm.Settings);
                     UpdateActiveDnsState();
                     SetStatus($"Обновлены IP ({count}): {string.Join(", ", names)}");
                 }
@@ -466,6 +462,20 @@ namespace QuickDnsSwitcher.Views
             finally
             {
                 RefreshIpsButton.IsEnabled = true;
+            }
+        }
+
+        private void ResetIpOverrides_Click(object sender, RoutedEventArgs e)
+        {
+            int count = _vm.ResetIpOverrides();
+            if (count > 0)
+            {
+                UpdateActiveDnsState();
+                SetStatus($"Сброшены переопределения IP ({count}) к заводским");
+            }
+            else
+            {
+                SetStatus("Переопределения IP не заданы");
             }
         }
 
@@ -501,16 +511,28 @@ namespace QuickDnsSwitcher.Views
             }
         }
 
+        private void DohSettingCheck_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_isInitializing)
+            {
+                return;
+            }
+
+            _vm.Settings.EnableWindowsDoh = EnableDohCheck.IsChecked == true;
+            _vm.Settings.StrictDohNoUdpFallback = StrictDohCheck.IsChecked == true;
+            ProfileStorageService.Save(_vm.Settings);
+            SetStatus("Настройка сохранена — примените профиль повторно для обновления DoH");
+        }
+
         private void SettingCheck_Changed(object sender, RoutedEventArgs e)
         {
             if (_isInitializing)
             {
                 return;
             }
-            _settings.EnableWindowsDoh = EnableDohCheck.IsChecked == true;
-            _settings.StrictDohNoUdpFallback = StrictDohCheck.IsChecked == true;
-            _settings.MinimizeToTray = MinimizeToTrayCheck.IsChecked == true;
-            ProfileStorageService.Save(_settings);
+
+            _vm.Settings.MinimizeToTray = MinimizeToTrayCheck.IsChecked == true;
+            ProfileStorageService.Save(_vm.Settings);
         }
 
         private void AutoStartCheck_Changed(object sender, RoutedEventArgs e)
@@ -519,10 +541,20 @@ namespace QuickDnsSwitcher.Views
             {
                 return;
             }
+
             bool enable = AutoStartCheck.IsChecked == true;
-            _settings.AutoStartWithWindows = enable;
-            ProfileStorageService.SetAutoStart(enable);
-            ProfileStorageService.Save(_settings);
+            if (!ProfileStorageService.SetAutoStart(enable))
+            {
+                _isInitializing = true;
+                AutoStartCheck.IsChecked = !enable;
+                _isInitializing = false;
+                SetStatus("Не удалось изменить автозапуск в реестре", isError: true);
+                return;
+            }
+
+            _vm.Settings.AutoStartWithWindows = enable;
+            ProfileStorageService.Save(_vm.Settings);
+            SetStatus(enable ? "Автозапуск включён" : "Автозапуск отключён");
         }
 
         private void ShowVirtualCheck_Changed(object sender, RoutedEventArgs e)
@@ -531,8 +563,9 @@ namespace QuickDnsSwitcher.Views
             {
                 return;
             }
-            _settings.ShowVirtualAdapters = ShowVirtualCheck.IsChecked == true;
-            ProfileStorageService.Save(_settings);
+
+            _vm.Settings.ShowVirtualAdapters = ShowVirtualCheck.IsChecked == true;
+            ProfileStorageService.Save(_vm.Settings);
             RefreshAdapters();
         }
 
@@ -540,8 +573,7 @@ namespace QuickDnsSwitcher.Views
         {
             if ((sender as FrameworkElement)?.Tag is DnsProfile profile)
             {
-                profile.IsFavorite = !profile.IsFavorite;
-                SaveSettings();
+                _vm.ToggleFavorite(profile);
                 UpdateCategoryCounts();
                 UpdateActiveDnsState();
                 if (CatFavorites.IsChecked == true)
@@ -565,7 +597,7 @@ namespace QuickDnsSwitcher.Views
             if ((sender as FrameworkElement)?.Tag is DnsProfile profile)
             {
                 await DnsWireClient.TestProfileAsync(profile);
-                if (_sortByPing)
+                if (_vm.SortByPing)
                 {
                     ApplyFilters();
                 }
@@ -588,13 +620,146 @@ namespace QuickDnsSwitcher.Views
             }
         }
 
+        // ==================== ROW CONTEXT MENU ====================
+
+        private static DnsProfile? GetProfileFromContextMenuItem(object sender)
+        {
+            if (sender is MenuItem item &&
+                item.Parent is ContextMenu cm &&
+                cm.PlacementTarget is FrameworkElement fe &&
+                fe.DataContext is DnsProfile profile)
+            {
+                return profile;
+            }
+            return null;
+        }
+
+        private void RowContextMenu_Opened(object sender, RoutedEventArgs e)
+        {
+            if (sender is not ContextMenu cm ||
+                cm.PlacementTarget is not FrameworkElement fe ||
+                fe.DataContext is not DnsProfile profile)
+            {
+                return;
+            }
+
+            foreach (var item in cm.Items.OfType<MenuItem>())
+            {
+                switch (item.Name)
+                {
+                    case "CtxCopySecondary":
+                        item.IsEnabled = profile.HasSecondaryIpv4;
+                        break;
+                    case "CtxCopyDoh":
+                        item.IsEnabled = profile.HasDoh;
+                        break;
+                    case "CtxCopyDot":
+                        item.IsEnabled = profile.HasDot;
+                        break;
+                    case "CtxOpenWebsite":
+                        item.IsEnabled = profile.HasWebsiteUrl;
+                        break;
+                }
+            }
+        }
+
+        private async void CtxApply_Click(object sender, RoutedEventArgs e)
+        {
+            if (GetProfileFromContextMenuItem(sender) is DnsProfile profile)
+            {
+                await ApplyProfileAsync(profile);
+            }
+        }
+
+        private async void CtxTest_Click(object sender, RoutedEventArgs e)
+        {
+            if (GetProfileFromContextMenuItem(sender) is DnsProfile profile)
+            {
+                await DnsWireClient.TestProfileAsync(profile);
+                if (_vm.SortByPing)
+                {
+                    ApplyFilters();
+                }
+            }
+        }
+
+        private void CtxCopyPrimary_Click(object sender, RoutedEventArgs e)
+        {
+            if (GetProfileFromContextMenuItem(sender) is DnsProfile profile && !string.IsNullOrWhiteSpace(profile.PrimaryIpv4))
+            {
+                Clipboard.SetText(profile.PrimaryIpv4);
+                SetStatus($"Скопировано: {profile.PrimaryIpv4}");
+            }
+        }
+
+        private void CtxCopySecondary_Click(object sender, RoutedEventArgs e)
+        {
+            if (GetProfileFromContextMenuItem(sender) is DnsProfile profile && profile.HasSecondaryIpv4)
+            {
+                Clipboard.SetText(profile.SecondaryIpv4);
+                SetStatus($"Скопировано: {profile.SecondaryIpv4}");
+            }
+        }
+
+        private void CtxCopyDoh_Click(object sender, RoutedEventArgs e)
+        {
+            if (GetProfileFromContextMenuItem(sender) is DnsProfile profile && profile.HasDoh)
+            {
+                Clipboard.SetText(profile.DohUrl);
+                SetStatus($"Скопировано: {profile.DohUrl}");
+            }
+        }
+
+        private void CtxCopyDot_Click(object sender, RoutedEventArgs e)
+        {
+            if (GetProfileFromContextMenuItem(sender) is DnsProfile profile && profile.HasDot)
+            {
+                Clipboard.SetText(profile.DotHost);
+                SetStatus($"Скопировано: {profile.DotHost}");
+            }
+        }
+
+        private void CtxClone_Click(object sender, RoutedEventArgs e)
+        {
+            if (GetProfileFromContextMenuItem(sender) is not DnsProfile profile)
+            {
+                return;
+            }
+
+            var dlg = new EditProfileDialog(profile, isClone: true) { Owner = this };
+            if (dlg.ShowDialog() == true && dlg.ResultProfile != null)
+            {
+                _vm.AddCustomProfile(dlg.ResultProfile);
+                UpdateCategoryCounts();
+                ApplyFilters();
+                UpdateActiveDnsState();
+                SetStatus($"Клонирован {dlg.ResultProfile.Name}");
+            }
+        }
+
+        private void CtxOpenWebsite_Click(object sender, RoutedEventArgs e)
+        {
+            if (GetProfileFromContextMenuItem(sender) is DnsProfile profile && profile.HasWebsiteUrl)
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(profile.WebsiteUrl) { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    SetStatus($"Не удалось открыть ссылку: {ex.Message}", isError: true);
+                }
+            }
+        }
+
+        // ==================== CUSTOM PROFILES & IO ====================
+
         private void AddProfile_Click(object sender, RoutedEventArgs e)
         {
             var dlg = new EditProfileDialog { Owner = this };
             if (dlg.ShowDialog() == true && dlg.ResultProfile != null)
             {
-                _allProfiles.Add(dlg.ResultProfile);
-                SaveSettings();
+                _vm.AddCustomProfile(dlg.ResultProfile);
                 UpdateCategoryCounts();
                 ApplyFilters();
                 UpdateActiveDnsState();
@@ -612,12 +777,7 @@ namespace QuickDnsSwitcher.Views
             var dlg = new EditProfileDialog(profile) { Owner = this };
             if (dlg.ShowDialog() == true && dlg.ResultProfile != null)
             {
-                int idx = _allProfiles.IndexOf(profile);
-                if (idx >= 0)
-                {
-                    _allProfiles[idx] = dlg.ResultProfile;
-                }
-                SaveSettings();
+                _vm.UpdateCustomProfile(profile, dlg.ResultProfile);
                 UpdateCategoryCounts();
                 ApplyFilters();
                 UpdateActiveDnsState();
@@ -640,8 +800,7 @@ namespace QuickDnsSwitcher.Views
 
             if (answer == MessageBoxResult.Yes)
             {
-                _allProfiles.Remove(profile);
-                SaveSettings();
+                _vm.DeleteCustomProfile(profile);
                 UpdateCategoryCounts();
                 ApplyFilters();
                 UpdateActiveDnsState();
@@ -662,20 +821,11 @@ namespace QuickDnsSwitcher.Views
                 try
                 {
                     var imported = ProfileStorageService.ImportProfiles(dlg.FileName);
-                    foreach (var p in imported)
-                    {
-                        if (_allProfiles.Any(existing => existing.Id == p.Id))
-                        {
-                            p.Id = $"custom-{Guid.NewGuid():N}";
-                        }
-                        _allProfiles.Add(p);
-                    }
-
-                    SaveSettings();
+                    int added = _vm.ImportCustomProfiles(imported);
                     UpdateCategoryCounts();
                     ApplyFilters();
                     UpdateActiveDnsState();
-                    SetStatus($"Импортировано: {imported.Count}");
+                    SetStatus($"Импортировано: {added}");
                 }
                 catch (Exception ex)
                 {
@@ -686,7 +836,7 @@ namespace QuickDnsSwitcher.Views
 
         private void ExportProfiles_Click(object sender, RoutedEventArgs e)
         {
-            var custom = _allProfiles.Where(p => p.IsCustom).ToList();
+            var custom = _vm.AllProfiles.Where(p => p.IsCustom).ToList();
             if (custom.Count == 0)
             {
                 SetStatus("Нет пользовательских профилей для экспорта", isError: true);
@@ -732,6 +882,17 @@ namespace QuickDnsSwitcher.Views
                 CheckAiButton.IsEnabled = true;
             }
         }
+
+        private void AiDiagResultText_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
+            if (!string.IsNullOrWhiteSpace(AiDiagResultText.Text))
+            {
+                Clipboard.SetText(AiDiagResultText.Text);
+                SetStatus("Результат диагностики ИИ скопирован");
+            }
+        }
+
+        // ==================== GITHUB AUTO-UPDATER ====================
 
         private async Task CheckForUpdateInBackgroundAsync()
         {
@@ -846,9 +1007,12 @@ namespace QuickDnsSwitcher.Views
             base.OnClosing(e);
         }
 
+        private AppSettings _settings => _vm.Settings;
+
         protected override void OnClosed(EventArgs e)
         {
             _trayService.Dispose();
+            _dnsOperationLock.Dispose();
             base.OnClosed(e);
             Application.Current.Shutdown();
         }

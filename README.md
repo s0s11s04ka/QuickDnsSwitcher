@@ -10,34 +10,39 @@
 
 ## Основные возможности
 
-- **Переключение в 1 клик** (или двойным кликом по строке) для выбранного сетевого адаптера.
-- **Нативный DoH в Windows 11** — автоматическая настройка `netsh dns` и пер-интерфейсных параметров `DohInterfaceSettings` с поддержкой строгого режима без отката на UDP/53 (`udpfallback=no`).
+- **Переключение в 1 клик** (или двойным кликом по строке) для выбранного сетевого адаптера с защитой от параллельных операций.
+- **Нативный DoH в Windows 11** — автоматическая настройка `netsh dns` и пер-интерфейсных параметров `DohInterfaceSettings` с поддержкой строгого режима без отката на UDP/53 (`udpfallback=no`) и индикацией потенциальной утечки через IPv6 DNS.
 - **Проверка задержки и ответа** — встроенный RFC 1035 UDP + HTTP/2 DoH клиент с сортировкой по пингу и предупреждением при ответе `0.0.0.0`.
-- **Обновление IP Smart DNS** — резолв свежих IP-адресов через DoH (`1.1.1.1` / `dns.google`) для доменов Smart DNS.
-- **Системный трей и Single-Instance** — быстрое переключение профилей, сброс на DHCP, очистка кэша DNS; нельзя открыть вторую копию приложения (повторный запуск активирует уже открытое окно, в том числе если оно запущено от имени администратора).
-- **Проверка обновлений с GitHub** — фоновая проверка новых релизов после запуска с ненавязчивой кнопкой «Обновить до v...» в нижней панели, проверкой SHA256 и автоматической заменой `.exe`.
-- **Свои профили + Импорт/Экспорт JSON** со строгой валидацией адресов и DoH URL.
+- **Обновление IP Smart DNS** — резолв свежих публичных IP-адресов через DoH (`cloudflare-dns.com` / `dns.google`) и возможность сброса к заводским (ПКМ по кнопке `Обновить IP`).
+- **Системный трей и Single-Instance** — быстрое переключение профилей, сброс на DHCP, очистка кэша DNS; нельзя открыть вторую копию приложения (повторный запуск активирует уже открытое окно, включая окно с правами администратора).
+- **Безопасное автообновление с GitHub** — фоновая проверка релизов после запуска с ненавязчивой кнопкой «Обновить до v...», строгой fail-closed проверкой `SHA256SUMS.txt` и заменой `.exe` через изолированный staging-каталог в `%LOCALAPPDATA%` с автоматическим откатом при ошибке.
+- **Удобный UX** — раздельные кликабельные плашки Primary/Secondary IPv4, контекстное меню строки (клонирование пресета, копирование, сайт провайдера), горячие клавиши (`Ctrl+F`, `Esc`, `F5`), свои профили и атомарный импорт/экспорт JSON.
 
 ---
 
 ## Скачать или собрать
 
 ### Готовый `.exe` (Releases)
-Скачайте автономный `QuickDnsSwitcher.exe` со страницы [Latest Release](https://github.com/s0s11s04ka/QuickDnsSwitcher/releases/latest) (не требует установки .NET Runtime, работает на Windows 10/11 x64).
+На странице [Latest Release](https://github.com/s0s11s04ka/QuickDnsSwitcher/releases/latest) доступны два варианта:
+- **`QuickDnsSwitcher.exe`** (~68 МБ) — автономная portable-сборка для Windows 10/11 x64 (не требует установки .NET).
+- **`QuickDnsSwitcher-lite.exe`** (~1–2 МБ) — облегчённая сборка (требуется установленный .NET 8 Desktop Runtime x64).
 
-### Сборка из исходников
+### Сборка и тесты из исходников
 ```powershell
-dotnet build -c Release
+dotnet build QuickDnsSwitcher.sln -c Release
+dotnet test QuickDnsSwitcher.sln -c Release
 ```
 
 Сборка единого portable `.exe`:
 ```powershell
-dotnet publish -c Release -r win-x64 --self-contained true `
+dotnet publish QuickDnsSwitcher.csproj -c Release -r win-x64 --self-contained true `
   -p:PublishSingleFile=true `
   -p:IncludeNativeLibrariesForSelfExtract=true `
   -p:EnableCompressionInSingleFile=true `
   -p:DebugType=none `
   -p:DebugSymbols=false `
+  -p:Deterministic=true `
+  -p:ContinuousIntegrationBuild=true `
   -o publish
 ```
 
@@ -87,6 +92,11 @@ dotnet publish -c Release -r win-x64 --self-contained true `
 | **CleanBrowsing (Security)** | `185.228.168.9` / `185.228.169.9` | `https://doh.cleanbrowsing.org/doh/security-filter/` |
 
 ---
+
+## Горячие клавиши
+- `Ctrl+F` — фокус на строку поиска
+- `Esc` — очистить строку поиска
+- `F5` — обновить список сетевых адаптеров
 
 ## Примечания
 - Изменение DNS сетевых адаптеров и параметров DoH требует прав администратора (приложение запросит UAC при применении либо может быть перезапущено кнопкой **«Админ»**).

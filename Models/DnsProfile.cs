@@ -99,6 +99,7 @@ namespace QuickDnsSwitcher.Models
                 if (SetField(ref _secondaryIpv4, value))
                 {
                     OnPropertyChanged(nameof(Ipv4Display));
+                    OnPropertyChanged(nameof(HasSecondaryIpv4));
                 }
             }
         }
@@ -166,7 +167,13 @@ namespace QuickDnsSwitcher.Models
         public string WebsiteUrl
         {
             get => _websiteUrl;
-            set => SetField(ref _websiteUrl, value);
+            set
+            {
+                if (SetField(ref _websiteUrl, value))
+                {
+                    OnPropertyChanged(nameof(HasWebsiteUrl));
+                }
+            }
         }
 
         public bool IsCustom
@@ -247,6 +254,9 @@ namespace QuickDnsSwitcher.Models
         };
 
         [JsonIgnore]
+        public bool HasSecondaryIpv4 => !string.IsNullOrWhiteSpace(SecondaryIpv4);
+
+        [JsonIgnore]
         public bool HasDoh => !string.IsNullOrWhiteSpace(DohUrl);
 
         [JsonIgnore]
@@ -254,6 +264,9 @@ namespace QuickDnsSwitcher.Models
 
         [JsonIgnore]
         public bool HasResolveHost => !string.IsNullOrWhiteSpace(ResolveHost);
+
+        [JsonIgnore]
+        public bool HasWebsiteUrl => QuickDnsSwitcher.Services.ProfileValidator.IsValidWebsiteUrl(WebsiteUrl);
 
         [JsonIgnore]
         public string TestTooltip =>

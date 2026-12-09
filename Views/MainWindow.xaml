@@ -9,6 +9,7 @@
         MinWidth="900"
         MinHeight="560"
         WindowStartupLocation="CenterScreen"
+        PreviewKeyDown="Window_PreviewKeyDown"
         Background="#111111"
         Foreground="#EAEAEA"
         FontFamily="Segoe UI">
@@ -49,16 +50,22 @@
             </Setter>
         </Style>
 
-        <Style x:Key="StarButtonStyle" TargetType="Button">
+        <Style x:Key="IconOnlyButtonStyle" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="FontSize" Value="14"/>
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Padding" Value="3"/>
+            <Setter Property="Padding" Value="4"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#262626"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -99,7 +106,7 @@
                 Padding="14,10">
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="220"/>
+                    <ColumnDefinition Width="195"/>
                     <ColumnDefinition Width="6"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="12"/>
@@ -115,12 +122,15 @@
                           VerticalAlignment="Center"/>
 
                 <Button Grid.Column="2"
-                        Content="↻"
-                        ToolTip="Обновить список адаптеров"
+                        ToolTip="Обновить список адаптеров (F5)"
                         Style="{StaticResource SecondaryButtonStyle}"
-                        Padding="9,5"
+                        Padding="8,6"
                         Click="RefreshAdapters_Click"
-                        VerticalAlignment="Center"/>
+                        VerticalAlignment="Center">
+                    <Path Width="13" Height="13" Stretch="Uniform"
+                          Stroke="#D4D4D4" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                          Data="M 10.5 3.5 A 4.8 4.8 0 1 0 11.2 8.2 M 10.8 1.5 L 10.8 4.2 L 8.1 4.2"/>
+                </Button>
 
                 <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
                     <Ellipse x:Name="ActiveStatusDot" Width="7" Height="7" Fill="#666666" Margin="0,0,8,0" VerticalAlignment="Center"/>
@@ -150,17 +160,24 @@
                             Click="TestAll_Click"
                             Margin="0,0,5,0"/>
                     <Button x:Name="SortPingButton"
-                            Content="По пингу"
+                            Content="Пинг"
                             ToolTip="Сортировать по задержке (сначала самые быстрые)"
                             Style="{StaticResource SecondaryButtonStyle}"
                             Click="SortByPing_Click"
                             Margin="0,0,5,0"/>
                     <Button x:Name="RefreshIpsButton"
                             Content="Обновить IP"
-                            ToolTip="Получить актуальные IP для Smart DNS через DoH"
+                            ToolTip="Получить актуальные IP для Smart DNS (ПКМ: сбросить к заводским)"
                             Style="{StaticResource SecondaryButtonStyle}"
                             Click="RefreshSmartIps_Click"
-                            Margin="0,0,5,0"/>
+                            Margin="0,0,5,0">
+                        <Button.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Обновить IP через DoH" Click="RefreshSmartIps_Click"/>
+                                <MenuItem Header="Сбросить IP пресетов к заводским" Click="ResetIpOverrides_Click"/>
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
                     <Button x:Name="AdminButton"
                             Content="Админ"
                             ToolTip="Перезапустить от имени администратора для переключения без UAC"
@@ -188,7 +205,7 @@
                              DockPanel.Dock="Top"
                              Style="{StaticResource DarkTextBoxStyle}"
                              TextChanged="SearchBox_TextChanged"
-                             Tag="Поиск..."
+                             Tag="Поиск... (Ctrl+F)"
                              Margin="0,0,0,12"/>
 
                     <StackPanel DockPanel.Dock="Top">
@@ -219,16 +236,16 @@
                                   Content="DoH (Windows 11)"
                                   Style="{StaticResource DarkCheckBoxStyle}"
                                   Margin="2,0,0,5"
-                                  Checked="SettingCheck_Changed"
-                                  Unchecked="SettingCheck_Changed"/>
+                                  Checked="DohSettingCheck_Changed"
+                                  Unchecked="DohSettingCheck_Changed"/>
                         <CheckBox x:Name="StrictDohCheck"
                                   Content="Строгий DoH (без UDP)"
                                   ToolTip="Задаёт udpfallback=no, чтобы Windows не откатывалась на UDP/53"
                                   IsEnabled="{Binding IsChecked, ElementName=EnableDohCheck}"
                                   Style="{StaticResource DarkCheckBoxStyle}"
                                   Margin="16,0,0,6"
-                                  Checked="SettingCheck_Changed"
-                                  Unchecked="SettingCheck_Changed"/>
+                                  Checked="DohSettingCheck_Changed"
+                                  Unchecked="DohSettingCheck_Changed"/>
                         <CheckBox x:Name="MinimizeToTrayCheck"
                                   Content="Сворачивать в трей"
                                   Style="{StaticResource DarkCheckBoxStyle}"
@@ -286,6 +303,21 @@
                             <DataTemplate DataType="{x:Type models:DnsProfile}">
                                 <Border Style="{StaticResource RowBorderStyle}"
                                         MouseLeftButtonDown="ProfileCard_MouseLeftButtonDown">
+                                    <Border.ContextMenu>
+                                        <ContextMenu Opened="RowContextMenu_Opened">
+                                            <MenuItem Header="Применить" Click="CtxApply_Click"/>
+                                            <MenuItem Header="Тестировать задержку" Click="CtxTest_Click"/>
+                                            <Separator Background="#2E2E2E"/>
+                                            <MenuItem x:Name="CtxCopyPrimary" Header="Копировать основной IPv4" Click="CtxCopyPrimary_Click"/>
+                                            <MenuItem x:Name="CtxCopySecondary" Header="Копировать резервный IPv4" Click="CtxCopySecondary_Click"/>
+                                            <MenuItem x:Name="CtxCopyDoh" Header="Копировать DoH URL" Click="CtxCopyDoh_Click"/>
+                                            <MenuItem x:Name="CtxCopyDot" Header="Копировать DoT Host" Click="CtxCopyDot_Click"/>
+                                            <Separator Background="#2E2E2E"/>
+                                            <MenuItem Header="Клонировать как свой профиль" Click="CtxClone_Click"/>
+                                            <MenuItem x:Name="CtxOpenWebsite" Header="Открыть сайт провайдера" Click="CtxOpenWebsite_Click"/>
+                                        </ContextMenu>
+                                    </Border.ContextMenu>
+
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto"/>
@@ -294,28 +326,30 @@
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
 
-                                        <!-- Favorite Star -->
+                                        <!-- Favorite Star (Vector) -->
                                         <Button Grid.Column="0"
-                                                Style="{StaticResource StarButtonStyle}"
+                                                Style="{StaticResource IconOnlyButtonStyle}"
                                                 Click="ToggleFavorite_Click"
                                                 Tag="{Binding}"
                                                 VerticalAlignment="Center"
                                                 Margin="0,0,10,0"
                                                 ToolTip="Избранное">
-                                            <TextBlock>
-                                                <TextBlock.Style>
-                                                    <Style TargetType="TextBlock">
-                                                        <Setter Property="Text" Value="☆"/>
-                                                        <Setter Property="Foreground" Value="#4A4A4A"/>
+                                            <Path Width="14" Height="14" Stretch="Uniform"
+                                                  Data="M 7,1 L 8.85,4.85 L 13,5.4 L 10,8.3 L 10.75,12.5 L 7,10.5 L 3.25,12.5 L 4,8.3 L 1,5.4 L 5.15,4.85 Z"
+                                                  StrokeThickness="1.2">
+                                                <Path.Style>
+                                                    <Style TargetType="Path">
+                                                        <Setter Property="Stroke" Value="#525252"/>
+                                                        <Setter Property="Fill" Value="Transparent"/>
                                                         <Style.Triggers>
                                                             <DataTrigger Binding="{Binding IsFavorite}" Value="True">
-                                                                <Setter Property="Text" Value="★"/>
-                                                                <Setter Property="Foreground" Value="#E5E5E5"/>
+                                                                <Setter Property="Stroke" Value="#E5E5E5"/>
+                                                                <Setter Property="Fill" Value="#E5E5E5"/>
                                                             </DataTrigger>
                                                         </Style.Triggers>
                                                     </Style>
-                                                </TextBlock.Style>
-                                            </TextBlock>
+                                                </Path.Style>
+                                            </Path>
                                         </Button>
 
                                         <!-- Name + single-line description -->
@@ -332,14 +366,20 @@
                                                        TextTrimming="CharacterEllipsis"/>
                                         </StackPanel>
 
-                                        <!-- Copyable Addresses -->
+                                        <!-- Copyable Addresses (Split Primary & Secondary IPv4) -->
                                         <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,12,0">
-                                            <Button Style="{StaticResource PillCopyButtonStyle}"
-                                                    Content="{Binding Ipv4Display}"
-                                                    Tag="{Binding Ipv4Display}"
-                                                    Click="CopyText_Click"
-                                                    HorizontalAlignment="Left"
-                                                    Margin="0,0,0,3"/>
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                                <Button Style="{StaticResource PillCopyButtonStyle}"
+                                                        Content="{Binding PrimaryIpv4}"
+                                                        Tag="{Binding PrimaryIpv4}"
+                                                        Click="CopyText_Click"
+                                                        Margin="0,0,4,0"/>
+                                                <Button Style="{StaticResource PillCopyButtonStyle}"
+                                                        Visibility="{Binding HasSecondaryIpv4, Converter={StaticResource BoolToVis}}"
+                                                        Content="{Binding SecondaryIpv4}"
+                                                        Tag="{Binding SecondaryIpv4}"
+                                                        Click="CopyText_Click"/>
+                                            </StackPanel>
 
                                             <StackPanel Orientation="Horizontal">
                                                 <Button Style="{StaticResource PillCopyButtonStyle}"
@@ -417,23 +457,29 @@
                                                 </Button.Style>
                                             </Button>
 
-                                            <Button Content="✎"
-                                                    ToolTip="Редактировать"
+                                            <Button ToolTip="Редактировать"
                                                     Style="{StaticResource SecondaryButtonStyle}"
                                                     Visibility="{Binding IsCustom, Converter={StaticResource BoolToVis}}"
                                                     Tag="{Binding}"
                                                     Click="EditCustomProfile_Click"
                                                     Margin="5,0,0,0"
-                                                    Padding="7,5"/>
+                                                    Padding="7,6">
+                                                <Path Width="12" Height="12" Stretch="Uniform"
+                                                      Stroke="#D4D4D4" StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                                      Data="M 1.5 10.5 L 2.2 7.8 L 8.5 1.5 L 10.5 3.5 L 4.2 9.8 Z"/>
+                                            </Button>
 
-                                            <Button Content="×"
-                                                    ToolTip="Удалить"
+                                            <Button ToolTip="Удалить"
                                                     Style="{StaticResource SecondaryButtonStyle}"
                                                     Visibility="{Binding IsCustom, Converter={StaticResource BoolToVis}}"
                                                     Tag="{Binding}"
                                                     Click="DeleteCustomProfile_Click"
                                                     Margin="4,0,0,0"
-                                                    Padding="8,5"/>
+                                                    Padding="7,6">
+                                                <Path Width="11" Height="11" Stretch="Uniform"
+                                                      Stroke="#D4D4D4" StrokeThickness="1.4" StrokeStartLineCap="Round"
+                                                      Data="M 2 2 L 9 9 M 9 2 L 2 9"/>
+                                            </Button>
                                         </StackPanel>
                                     </Grid>
                                 </Border>
@@ -477,6 +523,9 @@
                 <TextBlock x:Name="AiDiagResultText"
                            Grid.Column="1"
                            Text=""
+                           ToolTip="Нажмите, чтобы скопировать результат"
+                           Cursor="Hand"
+                           MouseLeftButtonUp="AiDiagResultText_MouseLeftButtonUp"
                            Foreground="#A3A3A3"
                            FontFamily="Consolas"
                            FontSize="11"

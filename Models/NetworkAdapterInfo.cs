@@ -14,6 +14,9 @@ namespace QuickDnsSwitcher.Models
         public bool IsDhcpDns { get; set; }
         public bool IsDohActive { get; set; }
 
+        public bool HasActiveIpv6Dns => CurrentIpv6Dns.Count > 0;
+        public string Ipv6DnsSummary => string.Join(", ", CurrentIpv6Dns);
+
         public string DisplayName => IsVirtual ? $"{Name} [Вирт.]" : Name;
 
         public string CurrentDnsSummary

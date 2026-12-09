@@ -2,10 +2,11 @@ using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -17,19 +18,44 @@ namespace QuickDnsSwitcher.Services
         Version Version,
         string TagName,
         string ExeDownloadUrl,
-        string? ChecksumUrl,
+        string ChecksumUrl,
         string ReleasePageUrl,
         string Notes);
 
     public static class UpdateService
     {
+        private const string RepoOwnerAndName = "s0s11s04ka/QuickDnsSwitcher";
         private const string LatestReleaseApiUrl =
-            "https://api.github.com/repos/s0s11s04ka/QuickDnsSwitcher/releases/latest";
+            "https://api.github.com/repos/" + RepoOwnerAndName + "/releases/latest";
+        private const string DefaultReleasePageUrl =
+            "https://github.com/" + RepoOwnerAndName + "/releases/latest";
+        private const string TrustedDownloadPrefix =
+            "https://github.com/" + RepoOwnerAndName + "/releases/download/";
+        private const string TrustedRepoPagePrefix =
+            "https://github.com/" + RepoOwnerAndName + "/";
 
-        private static readonly HttpClient HttpClient = new HttpClient
+        private static readonly HttpClient HttpClient = CreateHttpClient();
+
+        private static HttpClient CreateHttpClient()
         {
-            Timeout = TimeSpan.FromSeconds(30)
-        };
+            var handler = new SocketsHttpHandler
+            {
+                ConnectTimeout = TimeSpan.FromSeconds(10),
+                AllowAutoRedirect = false,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+            };
+
+            return new HttpClient(handler)
+            {
+                Timeout = Timeout.InfiniteTimeSpan
+            };
+        }
+
+        public static string UpdatesStagingRoot =>
+            Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "QuickDnsSwitcher",
+                "updates");
 
         public static Version GetCurrentVersion()
         {
@@ -66,13 +92,14 @@ namespace QuickDnsSwitcher.Services
             try
             {
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts.CancelAfter(TimeSpan.FromSeconds(6));
+                cts.CancelAfter(TimeSpan.FromSeconds(8));
 
                 using var req = new HttpRequestMessage(HttpMethod.Get, LatestReleaseApiUrl);
                 req.Headers.TryAddWithoutValidation("User-Agent", $"QuickDnsSwitcher/{GetCurrentVersion()}");
                 req.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
 
-                using var resp = await HttpClient.SendAsync(req, cts.Token).ConfigureAwait(false);
+                using var resp = await SendWithValidatedRedirectsAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token)
+                    .ConfigureAwait(false);
                 if (!resp.IsSuccessStatusCode)
                 {
                     return null;
@@ -83,6 +110,11 @@ namespace QuickDnsSwitcher.Services
                 var root = doc.RootElement;
 
                 if (root.TryGetProperty("draft", out var draftProp) && draftProp.GetBoolean())
+                {
+                    return null;
+                }
+
+                if (root.TryGetProperty("prerelease", out var preProp) && preProp.GetBoolean())
                 {
                     return null;
                 }
@@ -101,9 +133,13 @@ namespace QuickDnsSwitcher.Services
                     return null;
                 }
 
-                string releaseUrl = root.TryGetProperty("html_url", out var htmlProp)
-                    ? (htmlProp.GetString() ?? string.Empty)
-                    : "https://github.com/s0s11s04ka/QuickDnsSwitcher/releases/latest";
+                string rawReleaseUrl = root.TryGetProperty("html_url", out var htmlProp)
+                    ? (htmlProp.GetString() ?? string.Empty).Trim()
+                    : string.Empty;
+
+                string releaseUrl = IsTrustedReleasePageUrl(rawReleaseUrl)
+                    ? rawReleaseUrl
+                    : DefaultReleasePageUrl;
 
                 string notes = root.TryGetProperty("body", out var bodyProp)
                     ? (bodyProp.GetString() ?? string.Empty)
@@ -119,7 +155,7 @@ namespace QuickDnsSwitcher.Services
                         string name = asset.TryGetProperty("name", out var nProp) ? (nProp.GetString() ?? string.Empty) : string.Empty;
                         string url = asset.TryGetProperty("browser_download_url", out var uProp) ? (uProp.GetString() ?? string.Empty) : string.Empty;
 
-                        if (!IsTrustedGitHubUrl(url))
+                        if (!IsTrustedReleaseAssetUrl(url))
                         {
                             continue;
                         }
@@ -135,7 +171,8 @@ namespace QuickDnsSwitcher.Services
                     }
                 }
 
-                if (string.IsNullOrWhiteSpace(exeUrl))
+                // Fail-closed: both the binary and SHA256SUMS.txt must be present on the trusted repo URL.
+                if (string.IsNullOrWhiteSpace(exeUrl) || string.IsNullOrWhiteSpace(checksumUrl))
                 {
                     return null;
                 }
@@ -155,9 +192,13 @@ namespace QuickDnsSwitcher.Services
         {
             if (!IsStandaloneExecutable())
             {
+                string targetPage = IsTrustedReleasePageUrl(update.ReleasePageUrl)
+                    ? update.ReleasePageUrl
+                    : DefaultReleasePageUrl;
+
                 try
                 {
-                    Process.Start(new ProcessStartInfo(update.ReleasePageUrl) { UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo(targetPage) { UseShellExecute = true });
                     return (true, false, "Открыта страница релиза (dev-сборка)");
                 }
                 catch (Exception ex)
@@ -166,36 +207,56 @@ namespace QuickDnsSwitcher.Services
                 }
             }
 
+            if (!IsTrustedReleaseAssetUrl(update.ExeDownloadUrl) ||
+                !IsTrustedReleaseAssetUrl(update.ChecksumUrl))
+            {
+                return (false, false, "Недоверенный или отсутствующий URL обновления");
+            }
+
             string? currentExe = Environment.ProcessPath;
             if (string.IsNullOrWhiteSpace(currentExe))
             {
                 return (false, false, "Не удалось определить путь к текущему .exe");
             }
 
-            string safeTag = Regex.Replace(update.TagName, @"[^A-Za-z0-9._-]", "_");
-            string downloadedExe = Path.Combine(Path.GetTempPath(), $"QuickDnsSwitcher_update_{safeTag}.exe");
-            string updaterScript = Path.Combine(Path.GetTempPath(), "QuickDnsSwitcher_updater.ps1");
+            string stagingDir = Path.Combine(UpdatesStagingRoot, Guid.NewGuid().ToString("N"));
+            string stagedExe = Path.Combine(stagingDir, "QuickDnsSwitcher.exe");
 
             try
             {
+                Directory.CreateDirectory(stagingDir);
+
+                // Overall 10-minute cap for slow links, plus per-chunk 30s inactivity timeout.
+                using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                overallCts.CancelAfter(TimeSpan.FromMinutes(10));
+
                 using (var req = new HttpRequestMessage(HttpMethod.Get, update.ExeDownloadUrl))
                 {
                     req.Headers.TryAddWithoutValidation("User-Agent", $"QuickDnsSwitcher/{GetCurrentVersion()}");
-                    using var resp = await HttpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                    using var resp = await SendWithValidatedRedirectsAsync(req, HttpCompletionOption.ResponseHeadersRead, overallCts.Token)
+                        .ConfigureAwait(false);
                     resp.EnsureSuccessStatusCode();
 
                     long? totalBytes = resp.Content.Headers.ContentLength;
-                    await using var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-                    await using var dst = File.Create(downloadedExe);
+                    await using var src = await resp.Content.ReadAsStreamAsync(overallCts.Token).ConfigureAwait(false);
+                    await using var dst = File.Create(stagedExe);
 
                     byte[] buffer = new byte[65536];
                     long readTotal = 0;
-                    int read;
                     int lastReported = -1;
 
-                    while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                    while (true)
                     {
-                        await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                        using var chunkCts = CancellationTokenSource.CreateLinkedTokenSource(overallCts.Token);
+                        chunkCts.CancelAfter(TimeSpan.FromSeconds(30));
+
+                        int read = await src.ReadAsync(buffer, chunkCts.Token).ConfigureAwait(false);
+                        if (read == 0)
+                        {
+                            break;
+                        }
+
+                        await dst.WriteAsync(buffer.AsMemory(0, read), overallCts.Token).ConfigureAwait(false);
                         readTotal += read;
 
                         if (totalBytes.HasValue && totalBytes.Value > 0)
@@ -210,35 +271,34 @@ namespace QuickDnsSwitcher.Services
                     }
                 }
 
-                if (!string.IsNullOrWhiteSpace(update.ChecksumUrl))
+                // Fail-closed SHA256 verification.
+                using var sumCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                sumCts.CancelAfter(TimeSpan.FromSeconds(10));
+
+                string? expectedHash = await FetchExpectedSha256Async(update.ChecksumUrl, sumCts.Token).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(expectedHash))
                 {
-                    string? expectedHash = await FetchExpectedSha256Async(update.ChecksumUrl, ct).ConfigureAwait(false);
-                    if (!string.IsNullOrWhiteSpace(expectedHash))
-                    {
-                        string actualHash = ComputeFileSha256(downloadedExe);
-                        if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
-                        {
-                            TryDeleteFile(downloadedExe);
-                            return (false, false, "Ошибка проверки SHA256 скачанного обновления");
-                        }
-                    }
+                    TryDeleteDirectory(stagingDir);
+                    return (false, false, "Не удалось получить SHA256SUMS.txt для проверки целостности");
+                }
+
+                string actualHash = ComputeFileSha256(stagedExe);
+                if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    TryDeleteDirectory(stagingDir);
+                    return (false, false, "Ошибка проверки SHA256 скачанного обновления");
                 }
 
                 bool canWriteDirect = CanWriteToDirectory(Path.GetDirectoryName(currentExe)!);
                 int pid = Environment.ProcessId;
 
-                string psScript = BuildUpdaterScript(pid, downloadedExe, currentExe);
-                await File.WriteAllTextAsync(updaterScript, psScript, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true), ct)
-                    .ConfigureAwait(false);
-
                 var psi = new ProcessStartInfo
                 {
-                    FileName = "powershell.exe",
-                    Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{updaterScript}\"",
+                    FileName = stagedExe,
+                    Arguments = $"--apply-update {pid} \"{currentExe}\"",
                     UseShellExecute = !canWriteDirect,
                     Verb = canWriteDirect ? string.Empty : "runas",
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
+                    WorkingDirectory = stagingDir
                 };
 
                 Process.Start(psi);
@@ -246,39 +306,228 @@ namespace QuickDnsSwitcher.Services
             }
             catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
             {
-                TryDeleteFile(downloadedExe);
+                TryDeleteDirectory(stagingDir);
                 return (false, false, "Обновление отменено пользователем (UAC)");
             }
             catch (Exception ex)
             {
-                TryDeleteFile(downloadedExe);
+                TryDeleteDirectory(stagingDir);
                 return (false, false, $"Ошибка обновления: {ex.Message}");
             }
         }
 
-        private static string BuildUpdaterScript(int pid, string downloadedExe, string targetExe)
+        public static (bool Success, string Error) ApplyStagedUpdate(int parentPid, string targetExePath)
         {
-            string escSrc = downloadedExe.Replace("'", "''");
-            string escDst = targetExe.Replace("'", "''");
+            string? stagedExe = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(stagedExe) || !File.Exists(stagedExe))
+            {
+                return (false, "Файл обновления не найден.");
+            }
 
-            return $@"$ErrorActionPreference = 'Stop'
-$src = '{escSrc}'
-$dst = '{escDst}'
-Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 300
-for ($i = 0; $i -lt 8; $i++) {{
-    try {{
-        Copy-Item -LiteralPath $src -Destination $dst -Force
-        break
-    }} catch {{
-        if ($i -eq 7) {{ throw }}
-        Start-Sleep -Milliseconds 400
-    }}
-}}
-Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue
-Start-Process -FilePath $dst -ArgumentList '--wait-mutex'
-Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
-";
+            if (string.IsNullOrWhiteSpace(targetExePath))
+            {
+                return (false, "Не указан целевой путь обновления.");
+            }
+
+            try
+            {
+                if (parentPid > 0)
+                {
+                    try
+                    {
+                        using var parentProc = Process.GetProcessById(parentPid);
+                        if (!parentProc.HasExited)
+                        {
+                            parentProc.WaitForExit(15000);
+                        }
+                    }
+                    catch (ArgumentException)
+                    {
+                        // Parent already exited.
+                    }
+                }
+
+                Thread.Sleep(300);
+
+                string fullTarget = Path.GetFullPath(targetExePath);
+                string newPath = fullTarget + ".new";
+                string bakPath = fullTarget + ".bak";
+
+                TryDeleteFile(newPath);
+
+                for (int attempt = 0; attempt < 8; attempt++)
+                {
+                    try
+                    {
+                        File.Copy(stagedExe, newPath, overwrite: true);
+                        break;
+                    }
+                    catch when (attempt < 7)
+                    {
+                        Thread.Sleep(350);
+                    }
+                }
+
+                TryDeleteFile(bakPath);
+
+                bool movedOld = false;
+                for (int attempt = 0; attempt < 8; attempt++)
+                {
+                    try
+                    {
+                        if (File.Exists(fullTarget))
+                        {
+                            File.Move(fullTarget, bakPath);
+                            movedOld = true;
+                        }
+                        break;
+                    }
+                    catch when (attempt < 7)
+                    {
+                        Thread.Sleep(350);
+                    }
+                }
+
+                try
+                {
+                    File.Move(newPath, fullTarget);
+                }
+                catch
+                {
+                    if (movedOld && File.Exists(bakPath) && !File.Exists(fullTarget))
+                    {
+                        try
+                        {
+                            File.Move(bakPath, fullTarget);
+                        }
+                        catch
+                        {
+                            // Best effort rollback
+                        }
+                    }
+                    TryDeleteFile(newPath);
+                    throw;
+                }
+
+                TryDeleteFile(bakPath);
+
+                string stagingDir = Path.GetDirectoryName(stagedExe) ?? string.Empty;
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = fullTarget,
+                    Arguments = $"--wait-mutex --cleanup-update \"{stagingDir}\"",
+                    UseShellExecute = true,
+                    WorkingDirectory = Path.GetDirectoryName(fullTarget) ?? string.Empty
+                });
+
+                return (true, string.Empty);
+            }
+            catch (Exception ex)
+            {
+                return (false, ex.Message);
+            }
+        }
+
+        public static void CleanupStagedUpdate(string? stagingDir)
+        {
+            string? currentExe = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(currentExe))
+            {
+                TryDeleteFile(currentExe + ".bak");
+                TryDeleteFile(currentExe + ".new");
+            }
+
+            if (string.IsNullOrWhiteSpace(stagingDir))
+            {
+                return;
+            }
+
+            try
+            {
+                string rootFull = Path.GetFullPath(UpdatesStagingRoot)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                string candidateFull = Path.GetFullPath(stagingDir);
+
+                if (!candidateFull.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                Task.Run(async () =>
+                {
+                    for (int i = 0; i < 10; i++)
+                    {
+                        await Task.Delay(350).ConfigureAwait(false);
+                        try
+                        {
+                            if (!Directory.Exists(candidateFull))
+                            {
+                                return;
+                            }
+                            Directory.Delete(candidateFull, recursive: true);
+                            return;
+                        }
+                        catch
+                        {
+                            // Staged exe might still be shutting down.
+                        }
+                    }
+                });
+            }
+            catch
+            {
+                // Ignore invalid cleanup paths.
+            }
+        }
+
+        private static async Task<HttpResponseMessage> SendWithValidatedRedirectsAsync(
+            HttpRequestMessage initialRequest,
+            HttpCompletionOption completionOption,
+            CancellationToken ct)
+        {
+            HttpRequestMessage currentReq = initialRequest;
+            for (int redirectCount = 0; redirectCount < 6; redirectCount++)
+            {
+                var response = await HttpClient.SendAsync(currentReq, completionOption, ct).ConfigureAwait(false);
+                int status = (int)response.StatusCode;
+
+                if (status is >= 300 and <= 399 && response.Headers.Location != null)
+                {
+                    Uri nextUri = response.Headers.Location.IsAbsoluteUri
+                        ? response.Headers.Location
+                        : new Uri(currentReq.RequestUri!, response.Headers.Location);
+
+                    if (!IsTrustedGitHubRedirectHost(nextUri))
+                    {
+                        response.Dispose();
+                        throw new HttpRequestException($"Отклонён недоверенный редирект: {nextUri.Host}");
+                    }
+
+                    if (!ReferenceEquals(currentReq, initialRequest))
+                    {
+                        currentReq.Dispose();
+                    }
+                    response.Dispose();
+
+                    currentReq = new HttpRequestMessage(HttpMethod.Get, nextUri);
+                    currentReq.Headers.TryAddWithoutValidation("User-Agent", $"QuickDnsSwitcher/{GetCurrentVersion()}");
+                    continue;
+                }
+
+                if (!ReferenceEquals(currentReq, initialRequest))
+                {
+                    currentReq.Dispose();
+                }
+
+                return response;
+            }
+
+            if (!ReferenceEquals(currentReq, initialRequest))
+            {
+                currentReq.Dispose();
+            }
+
+            throw new HttpRequestException("Превышен лимит перенаправлений при обращении к GitHub.");
         }
 
         private static async Task<string?> FetchExpectedSha256Async(string checksumUrl, CancellationToken ct)
@@ -287,31 +536,48 @@ Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction Silent
             {
                 using var req = new HttpRequestMessage(HttpMethod.Get, checksumUrl);
                 req.Headers.TryAddWithoutValidation("User-Agent", $"QuickDnsSwitcher/{GetCurrentVersion()}");
-                using var resp = await HttpClient.SendAsync(req, ct).ConfigureAwait(false);
+                using var resp = await SendWithValidatedRedirectsAsync(req, HttpCompletionOption.ResponseContentRead, ct)
+                    .ConfigureAwait(false);
                 if (!resp.IsSuccessStatusCode)
                 {
                     return null;
                 }
 
                 string content = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                foreach (var line in content.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    if (line.Contains("QuickDnsSwitcher.exe", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var match = Regex.Match(line, @"\b([A-Fa-f0-9]{64})\b");
-                        if (match.Success)
-                        {
-                            return match.Groups[1].Value;
-                        }
-                    }
-                }
-
-                return null;
+                return TryParseSha256Sums(content, "QuickDnsSwitcher.exe", out var hash) ? hash : null;
             }
             catch
             {
                 return null;
             }
+        }
+
+        internal static bool TryParseSha256Sums(string? content, string fileName, out string hash)
+        {
+            hash = string.Empty;
+            if (string.IsNullOrWhiteSpace(content) || string.IsNullOrWhiteSpace(fileName))
+            {
+                return false;
+            }
+
+            foreach (var rawLine in content.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string line = rawLine.Trim();
+                var match = Regex.Match(line, @"^([A-Fa-f0-9]{64})\s+\*?(.+)$");
+                if (!match.Success)
+                {
+                    continue;
+                }
+
+                string entryName = Path.GetFileName(match.Groups[2].Value.Trim());
+                if (string.Equals(entryName, fileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    hash = match.Groups[1].Value.ToUpperInvariant();
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static string ComputeFileSha256(string filePath)
@@ -351,7 +617,22 @@ Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction Silent
             }
         }
 
-        private static bool TryParseTagVersion(string tag, out Version version)
+        private static void TryDeleteDirectory(string path)
+        {
+            try
+            {
+                if (Directory.Exists(path))
+                {
+                    Directory.Delete(path, recursive: true);
+                }
+            }
+            catch
+            {
+                // Ignore cleanup failure
+            }
+        }
+
+        internal static bool TryParseTagVersion(string tag, out Version version)
         {
             version = new Version(0, 0, 0);
             if (string.IsNullOrWhiteSpace(tag))
@@ -359,7 +640,7 @@ Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction Silent
                 return false;
             }
 
-            string clean = tag.TrimStart('v', 'V');
+            string clean = tag.Trim().TrimStart('v', 'V');
             int dashIdx = clean.IndexOf('-');
             if (dashIdx >= 0)
             {
@@ -375,15 +656,46 @@ Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction Silent
             return true;
         }
 
-        private static bool IsTrustedGitHubUrl(string url)
+        internal static bool IsTrustedReleaseAssetUrl(string? url)
         {
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+            if (string.IsNullOrWhiteSpace(url) || url.Any(char.IsControl))
+            {
+                return false;
+            }
+
+            if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+            {
+                return false;
+            }
+
+            return uri.AbsoluteUri.StartsWith(TrustedDownloadPrefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static bool IsTrustedReleasePageUrl(string? url)
+        {
+            if (string.IsNullOrWhiteSpace(url) || url.Any(char.IsControl))
+            {
+                return false;
+            }
+
+            if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+            {
+                return false;
+            }
+
+            return uri.AbsoluteUri.StartsWith(TrustedRepoPagePrefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsTrustedGitHubRedirectHost(Uri uri)
+        {
+            if (uri.Scheme != Uri.UriSchemeHttps)
             {
                 return false;
             }
 
             string host = uri.Host;
             return host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
+                   host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase) ||
                    host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase) ||
                    host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
         }

@@ -1,30 +1,31 @@
 using System;
 using System.Collections.Generic;
-using System.Net;
-using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Controls;
 using QuickDnsSwitcher.Helpers;
 using QuickDnsSwitcher.Models;
+using QuickDnsSwitcher.Services;
 
 namespace QuickDnsSwitcher.Views
 {
     public partial class EditProfileDialog : Window
     {
         private readonly DnsProfile? _existing;
+        private readonly bool _isClone;
 
         public DnsProfile? ResultProfile { get; private set; }
 
-        public EditProfileDialog(DnsProfile? existing = null)
+        public EditProfileDialog(DnsProfile? existing = null, bool isClone = false)
         {
             InitializeComponent();
             DarkTitleBarHelper.ApplyDarkTitleBar(this);
             _existing = existing;
+            _isClone = isClone;
 
             if (_existing != null)
             {
-                TitleHeader.Text = "Редактировать DNS профиль";
-                NameBox.Text = _existing.Name;
+                TitleHeader.Text = _isClone ? "Клонировать DNS профиль" : "Редактировать DNS профиль";
+                NameBox.Text = _isClone ? $"{_existing.Name} (Копия)" : _existing.Name;
                 PrimaryIpv4Box.Text = _existing.PrimaryIpv4;
                 SecondaryIpv4Box.Text = _existing.SecondaryIpv4;
                 PrimaryIpv6Box.Text = _existing.PrimaryIpv6;
@@ -49,50 +50,6 @@ namespace QuickDnsSwitcher.Views
 
         private void Save_Click(object sender, RoutedEventArgs e)
         {
-            string name = NameBox.Text.Trim();
-            string v4Primary = PrimaryIpv4Box.Text.Trim();
-            string v4Secondary = SecondaryIpv4Box.Text.Trim();
-            string v6Primary = PrimaryIpv6Box.Text.Trim();
-            string v6Secondary = SecondaryIpv6Box.Text.Trim();
-            string doh = DohUrlBox.Text.Trim();
-
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                ShowError("Введите название профиля.");
-                return;
-            }
-
-            if (!IsValidIp(v4Primary, AddressFamily.InterNetwork))
-            {
-                ShowError("Введите корректный основной IPv4-адрес (например, 1.1.1.1).");
-                return;
-            }
-
-            if (!string.IsNullOrWhiteSpace(v4Secondary) && !IsValidIp(v4Secondary, AddressFamily.InterNetwork))
-            {
-                ShowError("Некорректный резервный IPv4-адрес.");
-                return;
-            }
-
-            if (!string.IsNullOrWhiteSpace(v6Primary) && !IsValidIp(v6Primary, AddressFamily.InterNetworkV6))
-            {
-                ShowError("Некорректный основной IPv6-адрес.");
-                return;
-            }
-
-            if (!string.IsNullOrWhiteSpace(v6Secondary) && !IsValidIp(v6Secondary, AddressFamily.InterNetworkV6))
-            {
-                ShowError("Некорректный резервный IPv6-адрес.");
-                return;
-            }
-
-            if (!string.IsNullOrWhiteSpace(doh) &&
-                (!Uri.TryCreate(doh, UriKind.Absolute, out var dohUri) || dohUri.Scheme != Uri.UriSchemeHttps))
-            {
-                ShowError("DoH URL должен начинаться с https://.");
-                return;
-            }
-
             var category = DnsCategory.Custom;
             if (CategoryBox.SelectedItem is ComboBoxItem selected &&
                 Enum.TryParse<DnsCategory>(selected.Tag?.ToString(), out var parsed))
@@ -100,27 +57,33 @@ namespace QuickDnsSwitcher.Views
                 category = parsed;
             }
 
-            ResultProfile = new DnsProfile
+            var candidate = new DnsProfile
             {
-                Id = _existing?.Id ?? $"custom-{Guid.NewGuid():N}",
-                Name = name,
+                Id = (_existing == null || _isClone) ? $"custom-{Guid.NewGuid():N}" : _existing.Id,
+                Name = NameBox.Text,
                 Category = category,
-                PrimaryIpv4 = v4Primary,
-                SecondaryIpv4 = v4Secondary,
-                PrimaryIpv6 = v6Primary,
-                SecondaryIpv6 = v6Secondary,
-                DohUrl = doh,
-                DotHost = DotHostBox.Text.Trim(),
-                ResolveHost = ResolveHostBox.Text.Trim(),
+                PrimaryIpv4 = PrimaryIpv4Box.Text,
+                SecondaryIpv4 = SecondaryIpv4Box.Text,
+                PrimaryIpv6 = PrimaryIpv6Box.Text,
+                SecondaryIpv6 = SecondaryIpv6Box.Text,
+                DohUrl = DohUrlBox.Text,
+                DotHost = DotHostBox.Text,
+                ResolveHost = ResolveHostBox.Text,
                 PreferDoH = PreferDohCheck.IsChecked == true,
-                Description = string.IsNullOrWhiteSpace(DescriptionBox.Text)
-                    ? "Пользовательский DNS-профиль."
-                    : DescriptionBox.Text.Trim(),
+                Description = DescriptionBox.Text,
                 Tags = _existing?.Tags ?? new List<string> { "Свой" },
+                WebsiteUrl = _existing?.WebsiteUrl ?? string.Empty,
                 IsCustom = true,
-                IsFavorite = _existing?.IsFavorite ?? true
+                IsFavorite = _isClone ? true : (_existing?.IsFavorite ?? true)
             };
 
+            if (!ProfileValidator.ValidateAndNormalizeProfile(candidate, out string error))
+            {
+                ShowError(error);
+                return;
+            }
+
+            ResultProfile = candidate;
             DialogResult = true;
             Close();
         }
@@ -129,11 +92,6 @@ namespace QuickDnsSwitcher.Views
         {
             DialogResult = false;
             Close();
-        }
-
-        private static bool IsValidIp(string input, AddressFamily family)
-        {
-            return IPAddress.TryParse(input, out var ip) && ip.AddressFamily == family;
         }
 
         private void ShowError(string msg)

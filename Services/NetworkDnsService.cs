@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -36,27 +37,11 @@ namespace QuickDnsSwitcher.Services
 
         public static bool IsWindows11OrNewer() => Environment.OSVersion.Version.Build >= 22000;
 
-        public static bool IsValidIpv4(string? ip)
-        {
-            return !string.IsNullOrWhiteSpace(ip) &&
-                   IPAddress.TryParse(ip.Trim(), out var parsed) &&
-                   parsed.AddressFamily == AddressFamily.InterNetwork;
-        }
+        public static bool IsValidIpv4(string? ip) => ProfileValidator.IsValidIpv4(ip);
 
-        public static bool IsValidIpv6(string? ip)
-        {
-            return !string.IsNullOrWhiteSpace(ip) &&
-                   IPAddress.TryParse(ip.Trim(), out var parsed) &&
-                   parsed.AddressFamily == AddressFamily.InterNetworkV6;
-        }
+        public static bool IsValidIpv6(string? ip) => ProfileValidator.IsValidIpv6(ip);
 
-        public static bool IsValidDohUrl(string? url)
-        {
-            return !string.IsNullOrWhiteSpace(url) &&
-                   Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) &&
-                   uri.Scheme == Uri.UriSchemeHttps &&
-                   !uri.AbsoluteUri.Any(char.IsControl);
-        }
+        public static bool IsValidDohUrl(string? url) => ProfileValidator.IsValidDohUrl(url);
 
         public static bool IsRunningAsAdministrator()
         {
@@ -275,16 +260,20 @@ namespace QuickDnsSwitcher.Services
 
             string guidBrace = parsedGuid.ToString("B").ToUpperInvariant();
             string escAdapter = EscapePowerShellSingleQuote(adapterName);
+            string errFile = CreateTempErrorFilePath();
+            string escErrFile = EscapePowerShellSingleQuote(errFile);
 
             var sb = new StringBuilder();
             sb.AppendLine("$ErrorActionPreference = 'Stop'");
             sb.AppendLine($"$adapter = '{escAdapter}'");
+            sb.AppendLine($"$errFile = '{escErrFile}'");
             sb.AppendLine($"$dohBase = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\InterfaceSpecificParameters\\{guidBrace}\\DohInterfaceSettings'");
+            sb.AppendLine("try {");
 
             if (IsWindows11OrNewer())
             {
-                sb.AppendLine("Remove-Item \"$dohBase\\Doh\\*\" -Recurse -Force -ErrorAction SilentlyContinue");
-                sb.AppendLine("Remove-Item \"$dohBase\\Doh6\\*\" -Recurse -Force -ErrorAction SilentlyContinue");
+                sb.AppendLine("  Remove-Item \"$dohBase\\Doh\\*\" -Recurse -Force -ErrorAction SilentlyContinue");
+                sb.AppendLine("  Remove-Item \"$dohBase\\Doh6\\*\" -Recurse -Force -ErrorAction SilentlyContinue");
             }
 
             if (!string.IsNullOrWhiteSpace(validDohUrl))
@@ -312,44 +301,48 @@ namespace QuickDnsSwitcher.Services
 
                 foreach (var ip in v4Ips.Concat(v6Ips))
                 {
-                    sb.AppendLine($"netsh dns delete encryption server={ip} 2>$null | Out-Null");
-                    sb.AppendLine($"netsh dns add encryption server={ip} dohtemplate='{escDoh}' autoupgrade=yes udpfallback={udpFallback} 2>$null | Out-Null");
+                    sb.AppendLine($"  netsh dns delete encryption server={ip} 2>$null | Out-Null");
+                    sb.AppendLine($"  netsh dns add encryption server={ip} dohtemplate='{escDoh}' autoupgrade=yes udpfallback={udpFallback} 2>$null | Out-Null");
                 }
 
                 foreach (var ip in v4Ips)
                 {
-                    sb.AppendLine($"$k = \"$dohBase\\Doh\\{ip}\"; New-Item -Path $k -Force | Out-Null; New-ItemProperty -Path $k -Name 'DohFlags' -Value {dohFlags} -PropertyType QWord -Force | Out-Null; New-ItemProperty -Path $k -Name 'DohTemplate' -Value '{escDoh}' -PropertyType String -Force | Out-Null");
+                    sb.AppendLine($"  $k = \"$dohBase\\Doh\\{ip}\"; New-Item -Path $k -Force | Out-Null; New-ItemProperty -Path $k -Name 'DohFlags' -Value {dohFlags} -PropertyType QWord -Force | Out-Null; New-ItemProperty -Path $k -Name 'DohTemplate' -Value '{escDoh}' -PropertyType String -Force | Out-Null");
                 }
 
                 foreach (var ip in v6Ips)
                 {
-                    sb.AppendLine($"$k = \"$dohBase\\Doh6\\{ip}\"; New-Item -Path $k -Force | Out-Null; New-ItemProperty -Path $k -Name 'DohFlags' -Value {dohFlags} -PropertyType QWord -Force | Out-Null; New-ItemProperty -Path $k -Name 'DohTemplate' -Value '{escDoh}' -PropertyType String -Force | Out-Null");
+                    sb.AppendLine($"  $k = \"$dohBase\\Doh6\\{ip}\"; New-Item -Path $k -Force | Out-Null; New-ItemProperty -Path $k -Name 'DohFlags' -Value {dohFlags} -PropertyType QWord -Force | Out-Null; New-ItemProperty -Path $k -Name 'DohTemplate' -Value '{escDoh}' -PropertyType String -Force | Out-Null");
                 }
             }
 
-            sb.AppendLine($"netsh interface ipv4 set dnsservers name=\"$adapter\" static {primaryV4} primary validate=no | Out-Null");
+            AppendCheckedNetshCommand(sb, $"netsh interface ipv4 set dnsservers name=\"$adapter\" static {primaryV4} primary validate=no");
 
             if (secondaryV4 != null)
             {
-                sb.AppendLine($"netsh interface ipv4 add dnsservers name=\"$adapter\" {secondaryV4} index=2 validate=no | Out-Null");
+                AppendCheckedNetshCommand(sb, $"netsh interface ipv4 add dnsservers name=\"$adapter\" {secondaryV4} index=2 validate=no");
             }
 
             if (primaryV6 != null)
             {
-                sb.AppendLine($"netsh interface ipv6 set dnsservers name=\"$adapter\" static {primaryV6} primary validate=no | Out-Null");
+                AppendCheckedNetshCommand(sb, $"netsh interface ipv6 set dnsservers name=\"$adapter\" static {primaryV6} primary validate=no");
                 if (secondaryV6 != null)
                 {
-                    sb.AppendLine($"netsh interface ipv6 add dnsservers name=\"$adapter\" {secondaryV6} index=2 validate=no | Out-Null");
+                    AppendCheckedNetshCommand(sb, $"netsh interface ipv6 add dnsservers name=\"$adapter\" {secondaryV6} index=2 validate=no");
                 }
             }
             else
             {
-                sb.AppendLine("netsh interface ipv6 set dnsservers name=\"$adapter\" dhcp 2>$null | Out-Null");
+                sb.AppendLine("  netsh interface ipv6 set dnsservers name=\"$adapter\" dhcp 2>$null | Out-Null");
             }
 
-            sb.AppendLine("ipconfig /flushdns | Out-Null");
+            sb.AppendLine("  ipconfig /flushdns | Out-Null");
+            sb.AppendLine("} catch {");
+            sb.AppendLine("  Set-Content -LiteralPath $errFile -Value $_.Exception.Message -Encoding UTF8 -ErrorAction SilentlyContinue");
+            sb.AppendLine("  exit 1");
+            sb.AppendLine("}");
 
-            var (ok, err) = await RunElevatedPowerShellAsync(sb.ToString()).ConfigureAwait(false);
+            var (ok, err) = await RunElevatedPowerShellAsync(sb.ToString(), errFile).ConfigureAwait(false);
             return ok
                 ? (true, $"Применён {profile.Name} ({adapterName})")
                 : (false, err);
@@ -370,21 +363,31 @@ namespace QuickDnsSwitcher.Services
 
             string guidBrace = parsedGuid.ToString("B").ToUpperInvariant();
             string escAdapter = EscapePowerShellSingleQuote(adapterName);
+            string errFile = CreateTempErrorFilePath();
+            string escErrFile = EscapePowerShellSingleQuote(errFile);
 
             var sb = new StringBuilder();
             sb.AppendLine("$ErrorActionPreference = 'Stop'");
             sb.AppendLine($"$adapter = '{escAdapter}'");
+            sb.AppendLine($"$errFile = '{escErrFile}'");
+            sb.AppendLine("try {");
+
             if (IsWindows11OrNewer())
             {
-                sb.AppendLine($"$dohBase = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\InterfaceSpecificParameters\\{guidBrace}\\DohInterfaceSettings'");
-                sb.AppendLine("Remove-Item \"$dohBase\\Doh\\*\" -Recurse -Force -ErrorAction SilentlyContinue");
-                sb.AppendLine("Remove-Item \"$dohBase\\Doh6\\*\" -Recurse -Force -ErrorAction SilentlyContinue");
+                sb.AppendLine($"  $dohBase = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\InterfaceSpecificParameters\\{guidBrace}\\DohInterfaceSettings'");
+                sb.AppendLine("  Remove-Item \"$dohBase\\Doh\\*\" -Recurse -Force -ErrorAction SilentlyContinue");
+                sb.AppendLine("  Remove-Item \"$dohBase\\Doh6\\*\" -Recurse -Force -ErrorAction SilentlyContinue");
             }
-            sb.AppendLine("netsh interface ipv4 set dnsservers name=\"$adapter\" dhcp | Out-Null");
-            sb.AppendLine("netsh interface ipv6 set dnsservers name=\"$adapter\" dhcp 2>$null | Out-Null");
-            sb.AppendLine("ipconfig /flushdns | Out-Null");
 
-            var (ok, err) = await RunElevatedPowerShellAsync(sb.ToString()).ConfigureAwait(false);
+            AppendCheckedNetshCommand(sb, "netsh interface ipv4 set dnsservers name=\"$adapter\" dhcp");
+            sb.AppendLine("  netsh interface ipv6 set dnsservers name=\"$adapter\" dhcp 2>$null | Out-Null");
+            sb.AppendLine("  ipconfig /flushdns | Out-Null");
+            sb.AppendLine("} catch {");
+            sb.AppendLine("  Set-Content -LiteralPath $errFile -Value $_.Exception.Message -Encoding UTF8 -ErrorAction SilentlyContinue");
+            sb.AppendLine("  exit 1");
+            sb.AppendLine("}");
+
+            var (ok, err) = await RunElevatedPowerShellAsync(sb.ToString(), errFile).ConfigureAwait(false);
             return ok
                 ? (true, $"DNS сброшен на DHCP ({adapterName})")
                 : (false, err);
@@ -421,12 +424,27 @@ namespace QuickDnsSwitcher.Services
             }
         }
 
-        private static string EscapePowerShellSingleQuote(string value)
+        private static void AppendCheckedNetshCommand(StringBuilder sb, string netshCmd)
+        {
+            sb.AppendLine($"  $out = (& {netshCmd} 2>&1 | Out-String)");
+            sb.AppendLine("  if ($LASTEXITCODE -ne 0) { throw \"netsh завершился с кодом $LASTEXITCODE: $($out.Trim())\" }");
+        }
+
+        private static string CreateTempErrorFilePath()
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "QuickDnsSwitcher");
+            Directory.CreateDirectory(dir);
+            return Path.Combine(dir, $"netsh_err_{Guid.NewGuid():N}.txt");
+        }
+
+        internal static string EscapePowerShellSingleQuote(string value)
         {
             return value.Replace("'", "''");
         }
 
-        private static async Task<(bool Success, string Error)> RunElevatedPowerShellAsync(string script)
+        private static async Task<(bool Success, string Error)> RunElevatedPowerShellAsync(string script, string errFile)
         {
             string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
             bool isAdmin = IsRunningAsAdministrator();
@@ -466,9 +484,17 @@ namespace QuickDnsSwitcher.Services
                     return (true, string.Empty);
                 }
 
-                return (false, string.IsNullOrWhiteSpace(stderr)
-                    ? $"Команда завершилась с кодом {proc.ExitCode}."
-                    : stderr.Trim());
+                string? fileErr = null;
+                if (File.Exists(errFile))
+                {
+                    fileErr = (await File.ReadAllTextAsync(errFile).ConfigureAwait(false)).Trim();
+                }
+
+                string details = !string.IsNullOrWhiteSpace(fileErr)
+                    ? fileErr
+                    : (!string.IsNullOrWhiteSpace(stderr) ? stderr.Trim() : $"Команда завершилась с кодом {proc.ExitCode}.");
+
+                return (false, details);
             }
             catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
             {
@@ -477,6 +503,20 @@ namespace QuickDnsSwitcher.Services
             catch (Exception ex)
             {
                 return (false, $"Ошибка: {ex.Message}");
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(errFile))
+                    {
+                        File.Delete(errFile);
+                    }
+                }
+                catch
+                {
+                    // Ignore temp error file cleanup failure.
+                }
             }
         }
     }

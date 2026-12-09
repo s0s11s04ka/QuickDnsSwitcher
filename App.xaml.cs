@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Threading;
 using QuickDnsSwitcher.Data;
 using QuickDnsSwitcher.Helpers;
+using QuickDnsSwitcher.Models;
 using QuickDnsSwitcher.Services;
 using QuickDnsSwitcher.Views;
 
@@ -29,6 +30,29 @@ namespace QuickDnsSwitcher
             DispatcherUnhandledException += OnDispatcherUnhandledException;
             AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
 
+            int applyIdx = Array.FindIndex(e.Args, a => string.Equals(a, "--apply-update", StringComparison.OrdinalIgnoreCase));
+            if (applyIdx >= 0)
+            {
+                if (applyIdx + 2 >= e.Args.Length || !int.TryParse(e.Args[applyIdx + 1], out int parentPid))
+                {
+                    MessageBox.Show("Некорректные аргументы обновления.", "QuickDnsSwitcher", MessageBoxButton.OK, MessageBoxImage.Error);
+                    Shutdown(1);
+                    return;
+                }
+
+                string targetExe = e.Args[applyIdx + 2];
+                var (ok, err) = UpdateService.ApplyStagedUpdate(parentPid, targetExe);
+                if (!ok)
+                {
+                    MessageBox.Show($"Не удалось применить обновление:\n{err}", "QuickDnsSwitcher", MessageBoxButton.OK, MessageBoxImage.Error);
+                    Shutdown(1);
+                    return;
+                }
+
+                Shutdown(0);
+                return;
+            }
+
             if (e.Args.Any(a => string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase)))
             {
                 AttachConsole(-1);
@@ -43,6 +67,13 @@ namespace QuickDnsSwitcher
                 SingleInstanceHelper.NotifyExistingInstance();
                 Shutdown(0);
                 return;
+            }
+
+            int cleanupIdx = Array.FindIndex(e.Args, a => string.Equals(a, "--cleanup-update", StringComparison.OrdinalIgnoreCase));
+            if (cleanupIdx >= 0)
+            {
+                string? stagingDir = cleanupIdx + 1 < e.Args.Length ? e.Args[cleanupIdx + 1] : null;
+                UpdateService.CleanupStagedUpdate(stagingDir);
             }
 
             bool startMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
@@ -75,7 +106,6 @@ namespace QuickDnsSwitcher
                 }
                 catch (UnauthorizedAccessException)
                 {
-                    // Mutex already owned by an elevated instance.
                     if (!waitPrevious)
                     {
                         return false;
@@ -155,6 +185,7 @@ namespace QuickDnsSwitcher
             var presets = PresetCatalog.GetDefaultPresets();
             Console.WriteLine($"Presets loaded: {presets.Count}");
 
+            var byId = presets.ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
             var adapters = NetworkDnsService.GetAdapters(includeVirtual: true);
             Console.WriteLine($"Up adapters detected: {adapters.Count}");
             foreach (var a in adapters)
@@ -162,17 +193,28 @@ namespace QuickDnsSwitcher
                 Console.WriteLine($"  - {a.DisplayName} | DNS: {a.CurrentDnsSummary}");
             }
 
-            var checks = new List<(string Label, Task<DnsQueryResult> Task)>
+            var checks = new List<(string Label, Task<DnsQueryResult> Task)>();
+
+            if (byId.TryGetValue("cloudflare", out var cf))
             {
-                ("Cloudflare UDP (1.1.1.1)", DnsWireClient.QueryUdpAsync("1.1.1.1", "example.com")),
-                ("Malw.link UDP (179.254.166.171)", DnsWireClient.QueryUdpAsync("179.254.166.171", "chatgpt.com")),
-                ("Comss.one UDP (45.8.146.108)", DnsWireClient.QueryUdpAsync("45.8.146.108", "chatgpt.com")),
-                ("Malw.link DoH HTTP/2", DnsWireClient.QueryDohAsync("https://dns.malw.link/dns-query", "chatgpt.com")),
-                ("MagicDNS DoH", DnsWireClient.QueryDohAsync("https://dns.magicdns.ru/dns-query", "chatgpt.com")),
-                ("Malw.link DoH (gemini)", DnsWireClient.QueryDohAsync("https://dns.malw.link/dns-query", "gemini.google.com")),
-                ("MagicDNS DoH (gemini)", DnsWireClient.QueryDohAsync("https://dns.magicdns.ru/dns-query", "gemini.google.com")),
-                ("Cloudflare DoH (gemini)", DnsWireClient.QueryDohAsync("https://cloudflare-dns.com/dns-query", "gemini.google.com"))
-            };
+                checks.Add(($"{cf.Name} UDP ({cf.PrimaryIpv4})", QueryUdpWithRetryAsync(cf.PrimaryIpv4, "example.com")));
+                checks.Add(($"{cf.Name} DoH (gemini)", DnsWireClient.QueryDohAsync(cf.DohUrl, "gemini.google.com")));
+            }
+            if (byId.TryGetValue("malw-link", out var malw))
+            {
+                checks.Add(($"{malw.Name} UDP/DoH (chatgpt)", QueryUdpOrDohAsync(malw.PrimaryIpv4, malw.DohUrl, "chatgpt.com")));
+                checks.Add(($"{malw.Name} DoH HTTP/2", DnsWireClient.QueryDohAsync(malw.DohUrl, "chatgpt.com")));
+                checks.Add(($"{malw.Name} DoH (gemini)", DnsWireClient.QueryDohAsync(malw.DohUrl, "gemini.google.com")));
+            }
+            if (byId.TryGetValue("comss-one", out var comss))
+            {
+                checks.Add(($"{comss.Name} UDP/DoH (chatgpt)", QueryUdpOrDohAsync(comss.PrimaryIpv4, comss.DohUrl, "chatgpt.com")));
+            }
+            if (byId.TryGetValue("magic-dns", out var magic))
+            {
+                checks.Add(($"{magic.Name} DoH", DnsWireClient.QueryDohAsync(magic.DohUrl, "chatgpt.com")));
+                checks.Add(($"{magic.Name} DoH (gemini)", DnsWireClient.QueryDohAsync(magic.DohUrl, "gemini.google.com")));
+            }
 
             bool allOk = true;
             foreach (var (label, task) in checks)
@@ -192,6 +234,22 @@ namespace QuickDnsSwitcher
                 : "Update check: up to date");
 
             return allOk ? 0 : 1;
+        }
+
+        private static async Task<DnsQueryResult> QueryUdpWithRetryAsync(string serverIp, string domain)
+        {
+            var first = await DnsWireClient.QueryUdpAsync(serverIp, domain, 2500);
+            return first.Success ? first : await DnsWireClient.QueryUdpAsync(serverIp, domain, 2500);
+        }
+
+        private static async Task<DnsQueryResult> QueryUdpOrDohAsync(string serverIp, string dohUrl, string domain)
+        {
+            var udp = await DnsWireClient.QueryUdpAsync(serverIp, domain, 2200);
+            if (udp.Success)
+            {
+                return udp;
+            }
+            return await DnsWireClient.QueryDohAsync(dohUrl, domain, 4000);
         }
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -29,6 +30,8 @@ namespace QuickDnsSwitcher.Services
 
     public static class DnsWireClient
     {
+        public const int MaxDohResponseBytes = 65536;
+
         private static readonly HttpClient SharedDohClient = CreateDohHttpClient();
 
         private static HttpClient CreateDohHttpClient()
@@ -48,6 +51,23 @@ namespace QuickDnsSwitcher.Services
 
         public static byte[] BuildQueryPacket(string domain, ushort transactionId = 0x1337, ushort qtype = 1)
         {
+            if (string.IsNullOrWhiteSpace(domain))
+            {
+                throw new ArgumentException("Домен не задан.", nameof(domain));
+            }
+
+            string normalized = domain.Trim().Trim('.');
+            if (normalized.Length == 0 || normalized.Length > 253 || normalized.Any(char.IsControl))
+            {
+                throw new ArgumentException("Некорректная длина домена.", nameof(domain));
+            }
+
+            string[] labels = normalized.Split('.');
+            if (labels.Any(l => l.Length == 0 || l.Length > 63))
+            {
+                throw new ArgumentException("Некорректная метка домена (RFC 1035: 1..63 байта).", nameof(domain));
+            }
+
             var packet = new List<byte>(64)
             {
                 (byte)(transactionId >> 8),
@@ -59,9 +79,14 @@ namespace QuickDnsSwitcher.Services
                 0x00, 0x00  // ARCOUNT = 0
             };
 
-            foreach (var label in domain.Trim('.').Split('.', StringSplitOptions.RemoveEmptyEntries))
+            foreach (var label in labels)
             {
-                var bytes = Encoding.ASCII.GetBytes(label);
+                byte[] bytes = Encoding.ASCII.GetBytes(label);
+                if (bytes.Length == 0 || bytes.Length > 63 || bytes.Any(b => b > 127))
+                {
+                    throw new ArgumentException("Домен должен содержать корректные ASCII-метки.", nameof(domain));
+                }
+
                 packet.Add((byte)bytes.Length);
                 packet.AddRange(bytes);
             }
@@ -73,6 +98,18 @@ namespace QuickDnsSwitcher.Services
             packet.Add(0x01); // QCLASS = IN
 
             return packet.ToArray();
+        }
+
+        internal static bool IsValidUdpResponseHeader(byte[] data, ushort expectedTxId)
+        {
+            if (data == null || data.Length < 12)
+            {
+                return false;
+            }
+
+            ushort actualTxId = (ushort)((data[0] << 8) | data[1]);
+            bool isResponse = (data[2] & 0x80) != 0;
+            return actualTxId == expectedTxId && isResponse;
         }
 
         public static (int Rcode, List<string> Addresses) ParseARecordResponse(byte[] data)
@@ -149,6 +186,11 @@ namespace QuickDnsSwitcher.Services
                     return offset + 2 <= data.Length ? offset + 2 : -1;
                 }
 
+                if (len > 63)
+                {
+                    return -1;
+                }
+
                 offset += 1 + len;
             }
 
@@ -167,7 +209,15 @@ namespace QuickDnsSwitcher.Services
             }
 
             ushort txId = (ushort)Random.Shared.Next(1, 65535);
-            byte[] query = BuildQueryPacket(domain, txId);
+            byte[] query;
+            try
+            {
+                query = BuildQueryPacket(domain, txId);
+            }
+            catch (ArgumentException ex)
+            {
+                return new DnsQueryResult(false, 0, new List<string>(), "UDP", ex.Message);
+            }
 
             var sw = Stopwatch.StartNew();
             try
@@ -181,6 +231,11 @@ namespace QuickDnsSwitcher.Services
                 await udp.SendAsync(query, linkedCts.Token).ConfigureAwait(false);
                 var received = await udp.ReceiveAsync(linkedCts.Token).ConfigureAwait(false);
                 sw.Stop();
+
+                if (!IsValidUdpResponseHeader(received.Buffer, txId))
+                {
+                    return new DnsQueryResult(false, (int)sw.ElapsedMilliseconds, new List<string>(), "UDP", "Некорректный ответ DNS");
+                }
 
                 var (rcode, addresses) = ParseARecordResponse(received.Buffer);
                 if (rcode != 0)
@@ -218,7 +273,16 @@ namespace QuickDnsSwitcher.Services
                 return new DnsQueryResult(false, 0, new List<string>(), "DoH", "URL не задан");
             }
 
-            byte[] query = BuildQueryPacket(domain, 0x0000);
+            byte[] query;
+            try
+            {
+                query = BuildQueryPacket(domain, 0x0000);
+            }
+            catch (ArgumentException ex)
+            {
+                return new DnsQueryResult(false, 0, new List<string>(), "DoH", ex.Message);
+            }
+
             var sw = Stopwatch.StartNew();
 
             try
@@ -235,7 +299,8 @@ namespace QuickDnsSwitcher.Services
                 postReq.Content.Headers.ContentType = new MediaTypeHeaderValue("application/dns-message");
                 postReq.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/dns-message"));
 
-                using var response = await SharedDohClient.SendAsync(postReq, linkedCts.Token).ConfigureAwait(false);
+                using var response = await SharedDohClient.SendAsync(postReq, HttpCompletionOption.ResponseHeadersRead, linkedCts.Token)
+                    .ConfigureAwait(false);
 
                 if (response.StatusCode == HttpStatusCode.MethodNotAllowed)
                 {
@@ -248,7 +313,8 @@ namespace QuickDnsSwitcher.Services
                     };
                     getReq.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/dns-message"));
 
-                    using var getResp = await SharedDohClient.SendAsync(getReq, linkedCts.Token).ConfigureAwait(false);
+                    using var getResp = await SharedDohClient.SendAsync(getReq, HttpCompletionOption.ResponseHeadersRead, linkedCts.Token)
+                        .ConfigureAwait(false);
                     return await ParseDohHttpResponseAsync(getResp, sw, linkedCts.Token).ConfigureAwait(false);
                 }
 
@@ -277,8 +343,37 @@ namespace QuickDnsSwitcher.Services
                 return new DnsQueryResult(false, (int)sw.ElapsedMilliseconds, new List<string>(), "DoH", $"HTTP {(int)response.StatusCode}");
             }
 
-            byte[] body = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            if (response.Content.Headers.ContentLength > MaxDohResponseBytes)
+            {
+                sw.Stop();
+                return new DnsQueryResult(false, (int)sw.ElapsedMilliseconds, new List<string>(), "DoH", "Ответ DoH слишком большой");
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            using var ms = new MemoryStream();
+            byte[] buffer = new byte[4096];
+            int total = 0;
+
+            while (true)
+            {
+                int read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                total += read;
+                if (total > MaxDohResponseBytes)
+                {
+                    sw.Stop();
+                    return new DnsQueryResult(false, (int)sw.ElapsedMilliseconds, new List<string>(), "DoH", "Ответ DoH слишком большой");
+                }
+
+                ms.Write(buffer, 0, read);
+            }
+
             sw.Stop();
+            byte[] body = ms.ToArray();
 
             var (rcode, addresses) = ParseARecordResponse(body);
             if (rcode != 0)
@@ -342,12 +437,12 @@ namespace QuickDnsSwitcher.Services
                     if (result.Addresses.Contains("0.0.0.0"))
                     {
                         profile.TestState = DnsTestState.Warning;
-                        profile.TestStatusText = "⚠ 0.0.0.0 (нужен DoH/активация)";
+                        profile.TestStatusText = "⚠ 0.0.0.0";
                     }
                     else
                     {
                         profile.TestState = result.LatencyMs <= 120 ? DnsTestState.Good : DnsTestState.Medium;
-                        profile.TestStatusText = $"{result.LatencyMs} ms • {result.Transport}";
+                        profile.TestStatusText = $"{result.LatencyMs} ms · {result.Transport}";
                     }
                 }
                 else

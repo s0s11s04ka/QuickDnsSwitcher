@@ -11,13 +11,18 @@
     <AssemblyName>QuickDnsSwitcher</AssemblyName>
     <RootNamespace>QuickDnsSwitcher</RootNamespace>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Authors>s0s11s04ka</Authors>
     <Description>Minimalist Windows DNS and Smart DNS switcher with native Windows 11 DoH support</Description>
+    <DefaultItemExcludes>$(DefaultItemExcludes);QuickDnsSwitcher.Tests\**;publish\**;publish-lite\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
     <Resource Include="Assets\app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="QuickDnsSwitcher.Tests" />
   </ItemGroup>
 
 </Project>

@@ -23,6 +23,7 @@ namespace QuickDnsSwitcher.Services
 
         private readonly NotifyIcon _notifyIcon;
         private readonly ContextMenuStrip _menu;
+        private readonly Font _boldMenuFont = new Font("Segoe UI", 9F, FontStyle.Bold);
         private Icon? _currentIcon;
         private bool _disposed;
 
@@ -72,12 +73,12 @@ namespace QuickDnsSwitcher.Services
             UpdateIcon(badgeState);
             _notifyIcon.Text = TruncateTrayText($"QuickDnsSwitcher — {activeStatusText}");
 
-            _menu.Items.Clear();
+            DisposeMenuItems(_menu.Items);
 
             var header = new ToolStripMenuItem(activeStatusText)
             {
                 Enabled = false,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+                Font = _boldMenuFont
             };
             _menu.Items.Add(header);
             _menu.Items.Add(new ToolStripSeparator());
@@ -107,7 +108,7 @@ namespace QuickDnsSwitcher.Services
 
             var showItem = new ToolStripMenuItem("Открыть")
             {
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+                Font = _boldMenuFont
             };
             showItem.Click += (_, _) => ShowWindowRequested?.Invoke();
             _menu.Items.Add(showItem);
@@ -115,6 +116,21 @@ namespace QuickDnsSwitcher.Services
             var exitItem = new ToolStripMenuItem("Выход");
             exitItem.Click += (_, _) => ExitRequested?.Invoke();
             _menu.Items.Add(exitItem);
+        }
+
+        private static void DisposeMenuItems(ToolStripItemCollection items)
+        {
+            var snapshot = items.Cast<ToolStripItem>().ToList();
+            items.Clear();
+
+            foreach (var item in snapshot)
+            {
+                if (item is ToolStripDropDownItem dropDown && dropDown.HasDropDownItems)
+                {
+                    DisposeMenuItems(dropDown.DropDownItems);
+                }
+                item.Dispose();
+            }
         }
 
         public void ShowNotification(string title, string message, ToolTipIcon icon = ToolTipIcon.Info)
@@ -218,7 +234,9 @@ namespace QuickDnsSwitcher.Services
 
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
+            DisposeMenuItems(_menu.Items);
             _menu.Dispose();
+            _boldMenuFont.Dispose();
             _currentIcon?.Dispose();
             _currentIcon = null;
         }
