@@ -648,6 +648,13 @@
                                 <CheckBox x:Name="SplitVerifyLivenessCheck"
                                           Content="Отбор подменённых IP + проверка TCP:443"
                                           Style="{StaticResource DarkCheckBoxStyle}"
+                                          Margin="0,0,18,2"
+                                          Checked="SplitOption_Changed"
+                                          Unchecked="SplitOption_Changed"/>
+                                <CheckBox x:Name="SplitTakeOverWebCheck"
+                                          Content="Забирать веб-домены у сторонних NRPT (с откатом)"
+                                          ToolTip="Безопасно переводит веб-домены (Gemini/AI Studio) на QuickDnsSwitcher и возвращает их при выключении; служебные правила Antigravity не затрагиваются"
+                                          Style="{StaticResource DarkCheckBoxStyle}"
                                           Margin="0,0,0,2"
                                           Checked="SplitOption_Changed"
                                           Unchecked="SplitOption_Changed"/>

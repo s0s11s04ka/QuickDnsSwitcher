@@ -50,8 +50,8 @@ namespace QuickDnsSwitcher.Data
                 new ServiceGroup
                 {
                     Id = "gemini",
-                    Name = "Gemini / Google AI",
-                    Description = "Gemini, AI Studio, NotebookLM, Antigravity Cloud Code",
+                    Name = "Gemini / AI Studio (веб)",
+                    Description = "Веб-версии Gemini, AI Studio, NotebookLM, Jules, Labs, Opal (совместимо с Antigravity Bypass)",
                     ProbeDomain = "gemini.google.com",
                     Domains = new List<string>
                     {
@@ -70,8 +70,6 @@ namespace QuickDnsSwitcher.Data
                         ".ai.google.dev",
                         "makersuite.google.com",
                         ".makersuite.google.com",
-                        "generativelanguage.googleapis.com",
-                        ".generativelanguage.googleapis.com",
                         ".alkalicore-pa.clients6.google.com",
                         ".alkalimakersuite-pa.clients6.google.com",
                         ".webchannel-alkalimakersuite-pa.clients6.google.com",
@@ -84,9 +82,6 @@ namespace QuickDnsSwitcher.Data
                         "deepmind.google",
                         ".deepmind.google",
                         ".deepmind.com",
-                        "cloudcode-pa.googleapis.com",
-                        "daily-cloudcode-pa.googleapis.com",
-                        "aicode.googleapis.com",
                         "geminiweb-pa.clients6.google.com",
                         ".geminiweb-pa.clients6.google.com",
                         "waa-pa.clients6.google.com",
@@ -105,6 +100,21 @@ namespace QuickDnsSwitcher.Data
                         ".labs.google",
                         "opal.google",
                         ".opal.google"
+                    }
+                },
+                new ServiceGroup
+                {
+                    Id = "antigravity-api",
+                    Name = "Gemini API / Cloud Code",
+                    Description = "generativelanguage, cloudcode-pa, aicode (не включать вместе с Antigravity Bypass)",
+                    ProbeDomain = "generativelanguage.googleapis.com",
+                    Domains = new List<string>
+                    {
+                        "generativelanguage.googleapis.com",
+                        ".generativelanguage.googleapis.com",
+                        "cloudcode-pa.googleapis.com",
+                        "daily-cloudcode-pa.googleapis.com",
+                        "aicode.googleapis.com"
                     }
                 },
                 new ServiceGroup

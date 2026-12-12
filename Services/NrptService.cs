@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Win32;
 
@@ -16,7 +18,10 @@ namespace QuickDnsSwitcher.Services
         string GenericDnsServers,
         string Comment,
         string DisplayName,
-        bool IsOwned);
+        bool IsOwned,
+        uint Version = 2,
+        uint ConfigOptions = 8,
+        string IpsecCaRestriction = "");
 
     public sealed record NrptInventory(
         List<NrptRuleInfo> OwnedRules,
@@ -26,7 +31,20 @@ namespace QuickDnsSwitcher.Services
     public sealed record NrptCompatibilityPlan(
         List<string> PlannedNamespaces,
         List<(string Namespace, string OwnerLabel)> SkippedConflicts,
-        bool GroupPolicyPresent);
+        bool GroupPolicyPresent,
+        List<NrptRuleInfo> ForeignRulesToTakeOver);
+
+    public sealed class ForeignNrptBackupEntry
+    {
+        public string KeyName { get; set; } = string.Empty;
+        public List<string> Namespaces { get; set; } = new List<string>();
+        public string GenericDnsServers { get; set; } = string.Empty;
+        public string Comment { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public uint Version { get; set; } = 2;
+        public uint ConfigOptions { get; set; } = 8;
+        public string IpsecCaRestriction { get; set; } = string.Empty;
+    }
 
     public static class NrptService
     {
@@ -34,6 +52,29 @@ namespace QuickDnsSwitcher.Services
         public const string OwnedComment = "QUICK-DNS-SWITCHER";
         public const string LocalNrptRegPath = @"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig";
         public const string PolicyNrptRegPath = @"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig";
+
+        // Core Agent endpoints used by Antigravity Bypass; QuickDnsSwitcher must NEVER
+        // automatically take over foreign NRPT rules covering these namespaces.
+        private static readonly HashSet<string> ProtectedAgentNamespaces = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".",
+            "cloudcode-pa.googleapis.com",
+            "daily-cloudcode-pa.googleapis.com",
+            "aicode.googleapis.com",
+            "generativelanguage.googleapis.com",
+            ".generativelanguage.googleapis.com"
+        };
+
+        private static readonly JsonSerializerOptions BackupJsonOptions = new JsonSerializerOptions
+        {
+            WriteIndented = true
+        };
+
+        public static string DefaultForeignBackupPath =>
+            Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "QuickDnsSwitcher",
+                "nrpt_foreign_backup.json");
 
         public static string NormalizeNamespace(string ns)
         {
@@ -148,6 +189,18 @@ namespace QuickDnsSwitcher.Services
             return OwnedKeyPrefix + hex;
         }
 
+        public static bool IsProtectedAgentNamespace(string ns)
+        {
+            string norm = NormalizeNamespace(ns);
+            if (string.IsNullOrEmpty(norm))
+            {
+                return false;
+            }
+
+            return ProtectedAgentNamespaces.Contains(norm) ||
+                   ProtectedAgentNamespaces.Any(p => p != "." && NamespaceCovers(norm, p));
+        }
+
         public static NrptInventory GetInventory()
         {
             var owned = new List<NrptRuleInfo>();
@@ -171,9 +224,22 @@ namespace QuickDnsSwitcher.Services
                         string servers = sub.GetValue("GenericDNSServers") as string ?? string.Empty;
                         string comment = sub.GetValue("Comment") as string ?? string.Empty;
                         string displayName = sub.GetValue("DisplayName") as string ?? string.Empty;
+                        string ipsec = sub.GetValue("IPSECCARestriction") as string ?? string.Empty;
+                        uint version = ReadDword(sub.GetValue("Version"), 2);
+                        uint configOptions = ReadDword(sub.GetValue("ConfigOptions"), 8);
                         bool isOwned = IsOwnedRule(subName, comment);
 
-                        var info = new NrptRuleInfo(subName, namespaces, servers, comment, displayName, isOwned);
+                        var info = new NrptRuleInfo(
+                            subName,
+                            namespaces,
+                            servers,
+                            comment,
+                            displayName,
+                            isOwned,
+                            version,
+                            configOptions,
+                            ipsec);
+
                         if (isOwned)
                         {
                             owned.Add(info);
@@ -206,47 +272,108 @@ namespace QuickDnsSwitcher.Services
             return new NrptInventory(owned, foreign, gpoPresent);
         }
 
+        private static uint ReadDword(object? value, uint fallback)
+        {
+            if (value == null)
+            {
+                return fallback;
+            }
+
+            try
+            {
+                return unchecked((uint)Convert.ToInt64(value));
+            }
+            catch
+            {
+                return fallback;
+            }
+        }
+
         public static NrptCompatibilityPlan BuildCompatibilityPlan(
             NrptInventory inventory,
-            IEnumerable<string> requestedNamespaces)
+            IEnumerable<string> requestedNamespaces,
+            bool takeOverConflictingWebRules = false)
         {
-            var planned = new List<string>();
-            var conflicts = new List<(string Namespace, string OwnerLabel)>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-
+            var requestedNormalized = new List<string>();
+            var requestedSet = new HashSet<string>(StringComparer.Ordinal);
             foreach (string raw in requestedNamespaces)
             {
                 string norm = NormalizeNamespace(raw);
-                if (string.IsNullOrEmpty(norm) || !seen.Add(norm))
+                if (!string.IsNullOrEmpty(norm) && requestedSet.Add(norm))
                 {
-                    continue;
+                    requestedNormalized.Add(norm);
                 }
+            }
 
+            var planned = new List<string>();
+            var conflicts = new List<(string Namespace, string OwnerLabel)>();
+            var takeOverRules = new List<NrptRuleInfo>();
+            var takeOverKeySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (string norm in requestedNormalized)
+            {
                 if (inventory.GroupPolicyPresent)
                 {
                     conflicts.Add((norm, "Групповая политика Windows (GPO)"));
                     continue;
                 }
 
-                var matchingForeign = inventory.ForeignRules.FirstOrDefault(rule =>
-                    rule.Namespaces.Any(fns => NamespaceCovers(fns, norm)));
+                var matchingForeign = inventory.ForeignRules
+                    .Where(rule => rule.Namespaces.Any(fns => NamespaceCovers(fns, norm)))
+                    .ToList();
 
-                if (matchingForeign != null)
+                if (matchingForeign.Count == 0)
                 {
-                    string owner = !string.IsNullOrWhiteSpace(matchingForeign.Comment)
-                        ? matchingForeign.Comment
-                        : (!string.IsNullOrWhiteSpace(matchingForeign.DisplayName)
-                            ? matchingForeign.DisplayName
-                            : matchingForeign.KeyName);
-                    conflicts.Add((norm, owner));
+                    planned.Add(norm);
+                    continue;
+                }
+
+                bool canTakeOverAll = takeOverConflictingWebRules &&
+                    !IsProtectedAgentNamespace(norm) &&
+                    matchingForeign.All(rule => IsRuleSafeToTakeOver(rule, requestedSet));
+
+                if (canTakeOverAll)
+                {
+                    planned.Add(norm);
+                    foreach (var rule in matchingForeign)
+                    {
+                        if (takeOverKeySet.Add(rule.KeyName))
+                        {
+                            takeOverRules.Add(rule);
+                        }
+                    }
                 }
                 else
                 {
-                    planned.Add(norm);
+                    var primary = matchingForeign[0];
+                    string owner = !string.IsNullOrWhiteSpace(primary.Comment)
+                        ? primary.Comment
+                        : (!string.IsNullOrWhiteSpace(primary.DisplayName)
+                            ? primary.DisplayName
+                            : primary.KeyName);
+                    conflicts.Add((norm, owner));
                 }
             }
 
-            return new NrptCompatibilityPlan(planned, conflicts, inventory.GroupPolicyPresent);
+            return new NrptCompatibilityPlan(planned, conflicts, inventory.GroupPolicyPresent, takeOverRules);
+        }
+
+        private static bool IsRuleSafeToTakeOver(NrptRuleInfo rule, HashSet<string> requestedSet)
+        {
+            if (rule.IsOwned || rule.Namespaces.Count == 0 || string.IsNullOrWhiteSpace(rule.KeyName))
+            {
+                return false;
+            }
+
+            // Never modify rules covering protected Antigravity Agent endpoints or root wildcard.
+            if (rule.Namespaces.Any(IsProtectedAgentNamespace))
+            {
+                return false;
+            }
+
+            // Only take over a foreign rule when ALL of its namespaces are covered by our
+            // requested domain set, so unrelated domains are never accidentally disrupted.
+            return rule.Namespaces.All(fns => requestedSet.Any(req => NamespaceCovers(req, fns)));
         }
 
         private static bool IsOwnedRule(string keyName, string? comment)
@@ -272,11 +399,125 @@ namespace QuickDnsSwitcher.Services
             return new List<string>();
         }
 
+        internal static List<ForeignNrptBackupEntry> LoadForeignBackups(string? backupFilePath = null)
+        {
+            string path = string.IsNullOrWhiteSpace(backupFilePath) ? DefaultForeignBackupPath : backupFilePath;
+            try
+            {
+                if (!File.Exists(path))
+                {
+                    return new List<ForeignNrptBackupEntry>();
+                }
+
+                string json = File.ReadAllText(path, Encoding.UTF8);
+                return JsonSerializer.Deserialize<List<ForeignNrptBackupEntry>>(json, BackupJsonOptions)
+                       ?? new List<ForeignNrptBackupEntry>();
+            }
+            catch
+            {
+                return new List<ForeignNrptBackupEntry>();
+            }
+        }
+
+        internal static void SaveForeignBackups(IReadOnlyList<ForeignNrptBackupEntry> entries, string? backupFilePath = null)
+        {
+            string path = string.IsNullOrWhiteSpace(backupFilePath) ? DefaultForeignBackupPath : backupFilePath;
+            if (entries.Count == 0)
+            {
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        File.Delete(path);
+                    }
+                }
+                catch
+                {
+                    // Best-effort backup file removal.
+                }
+                return;
+            }
+
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            string json = JsonSerializer.Serialize(entries, BackupJsonOptions);
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, json, Encoding.UTF8);
+            File.Move(tmp, path, overwrite: true);
+        }
+
+        internal static (List<ForeignNrptBackupEntry> MergedBackups, List<ForeignNrptBackupEntry> EntriesToRestore) ReconcileBackupsForApply(
+            IReadOnlyList<ForeignNrptBackupEntry> existingBackups,
+            IReadOnlyList<NrptRuleInfo> newlyTakenOver,
+            IReadOnlyList<string> targetNamespaces)
+        {
+            var merged = existingBackups
+                .Select(b => new ForeignNrptBackupEntry
+                {
+                    KeyName = b.KeyName,
+                    Namespaces = new List<string>(b.Namespaces),
+                    GenericDnsServers = b.GenericDnsServers,
+                    Comment = b.Comment,
+                    DisplayName = b.DisplayName,
+                    Version = b.Version,
+                    ConfigOptions = b.ConfigOptions,
+                    IpsecCaRestriction = b.IpsecCaRestriction
+                })
+                .ToList();
+
+            var byKey = new HashSet<string>(merged.Select(m => m.KeyName), StringComparer.OrdinalIgnoreCase);
+            foreach (var rule in newlyTakenOver)
+            {
+                if (!byKey.Add(rule.KeyName))
+                {
+                    continue;
+                }
+
+                merged.Add(new ForeignNrptBackupEntry
+                {
+                    KeyName = rule.KeyName,
+                    Namespaces = new List<string>(rule.Namespaces),
+                    GenericDnsServers = rule.GenericDnsServers,
+                    Comment = rule.Comment,
+                    DisplayName = rule.DisplayName,
+                    Version = rule.Version,
+                    ConfigOptions = rule.ConfigOptions,
+                    IpsecCaRestriction = rule.IpsecCaRestriction
+                });
+            }
+
+            var targetSet = new HashSet<string>(targetNamespaces.Select(NormalizeNamespace), StringComparer.OrdinalIgnoreCase);
+            var stillBackedUp = new List<ForeignNrptBackupEntry>();
+            var toRestore = new List<ForeignNrptBackupEntry>();
+
+            foreach (var entry in merged)
+            {
+                bool stillCovered = entry.Namespaces.Any(bns =>
+                    targetSet.Any(req => NamespaceCovers(req, bns)));
+                if (stillCovered)
+                {
+                    stillBackedUp.Add(entry);
+                }
+                else
+                {
+                    toRestore.Add(entry);
+                }
+            }
+
+            return (stillBackedUp, toRestore);
+        }
+
         internal static string BuildApplyNrptScript(
             IReadOnlyList<string> namespaces,
             string listenIp,
             string errFile,
-            string? registryBasePath = null)
+            string? registryBasePath = null,
+            IReadOnlyList<string>? foreignKeysToTakeOver = null,
+            IReadOnlyList<ForeignNrptBackupEntry>? foreignRulesToRestore = null)
         {
             string basePath = string.IsNullOrWhiteSpace(registryBasePath)
                 ? $"HKLM:\\{LocalNrptRegPath}"
@@ -302,6 +543,23 @@ namespace QuickDnsSwitcher.Services
             sb.AppendLine("      Remove-ItemProperty -LiteralPath $basePath -Name $prop -ErrorAction SilentlyContinue");
             sb.AppendLine("    }");
             sb.AppendLine("  }");
+
+            if (foreignKeysToTakeOver != null && foreignKeysToTakeOver.Count > 0)
+            {
+                sb.AppendLine("  $takeOverKeys = @(");
+                foreach (string key in foreignKeysToTakeOver.Where(k => !string.IsNullOrWhiteSpace(k)))
+                {
+                    sb.AppendLine($"    '{NetworkDnsService.EscapePowerShellSingleQuote(key.Trim())}'");
+                }
+                sb.AppendLine("  )");
+                sb.AppendLine("  foreach ($tk in $takeOverKeys) {");
+                sb.AppendLine("    if (-not [string]::IsNullOrWhiteSpace($tk)) {");
+                sb.AppendLine("      $tp = Join-Path $basePath $tk");
+                sb.AppendLine("      if (Test-Path -LiteralPath $tp) { Remove-Item -LiteralPath $tp -Recurse -Force -ErrorAction Stop }");
+                sb.AppendLine("    }");
+                sb.AppendLine("  }");
+            }
+
             sb.AppendLine("  $desired = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)");
             sb.AppendLine("  $rules = @(");
 
@@ -345,6 +603,9 @@ namespace QuickDnsSwitcher.Services
             sb.AppendLine("      Remove-Item -LiteralPath $_.PSPath -Recurse -Force -ErrorAction Stop");
             sb.AppendLine("    }");
             sb.AppendLine("  }");
+
+            AppendRestoreRulesScriptBlock(sb, foreignRulesToRestore);
+
             if (string.IsNullOrWhiteSpace(registryBasePath))
             {
                 sb.AppendLine("  ipconfig /flushdns | Out-Null");
@@ -357,7 +618,10 @@ namespace QuickDnsSwitcher.Services
             return sb.ToString();
         }
 
-        internal static string BuildRemoveNrptScript(string errFile, string? registryBasePath = null)
+        internal static string BuildRemoveNrptScript(
+            string errFile,
+            string? registryBasePath = null,
+            IReadOnlyList<ForeignNrptBackupEntry>? foreignRulesToRestore = null)
         {
             string basePath = string.IsNullOrWhiteSpace(registryBasePath)
                 ? $"HKLM:\\{LocalNrptRegPath}"
@@ -390,6 +654,9 @@ namespace QuickDnsSwitcher.Services
             sb.AppendLine("      }");
             sb.AppendLine("    }");
             sb.AppendLine("  }");
+
+            AppendRestoreRulesScriptBlock(sb, foreignRulesToRestore);
+
             if (string.IsNullOrWhiteSpace(registryBasePath))
             {
                 sb.AppendLine("  ipconfig /flushdns | Out-Null");
@@ -402,9 +669,54 @@ namespace QuickDnsSwitcher.Services
             return sb.ToString();
         }
 
+        private static void AppendRestoreRulesScriptBlock(
+            StringBuilder sb,
+            IReadOnlyList<ForeignNrptBackupEntry>? foreignRulesToRestore)
+        {
+            if (foreignRulesToRestore == null || foreignRulesToRestore.Count == 0)
+            {
+                return;
+            }
+
+            sb.AppendLine("  if (-not (Test-Path -LiteralPath $basePath)) { New-Item -Path $basePath -Force -ErrorAction Stop | Out-Null }");
+            sb.AppendLine("  $restoreRules = @(");
+            foreach (var entry in foreignRulesToRestore)
+            {
+                if (string.IsNullOrWhiteSpace(entry.KeyName) || entry.Namespaces.Count == 0)
+                {
+                    continue;
+                }
+
+                string escKey = NetworkDnsService.EscapePowerShellSingleQuote(entry.KeyName);
+                string namesArray = string.Join(", ", entry.Namespaces.Select(n => $"'{NetworkDnsService.EscapePowerShellSingleQuote(n)}'"));
+                string escSrv = NetworkDnsService.EscapePowerShellSingleQuote(entry.GenericDnsServers ?? string.Empty);
+                string escCmt = NetworkDnsService.EscapePowerShellSingleQuote(entry.Comment ?? string.Empty);
+                string escDisp = NetworkDnsService.EscapePowerShellSingleQuote(entry.DisplayName ?? string.Empty);
+                string escIpsec = NetworkDnsService.EscapePowerShellSingleQuote(entry.IpsecCaRestriction ?? string.Empty);
+
+                sb.AppendLine($"    @{{ K = '{escKey}'; Names = [string[]]@({namesArray}); Srv = '{escSrv}'; Cmt = '{escCmt}'; Disp = '{escDisp}'; Ver = {entry.Version}; Cfg = {entry.ConfigOptions}; Ipsec = '{escIpsec}' }}");
+            }
+            sb.AppendLine("  )");
+            sb.AppendLine("  foreach ($rr in $restoreRules) {");
+            sb.AppendLine("    $rk = Join-Path $basePath ([string]$rr.K)");
+            sb.AppendLine("    if (-not (Test-Path -LiteralPath $rk)) {");
+            sb.AppendLine("      New-Item -Path $rk -Force -ErrorAction Stop | Out-Null");
+            sb.AppendLine("      New-ItemProperty -Path $rk -Name 'Version' -Value ([int]$rr.Ver) -PropertyType DWord -Force -ErrorAction Stop | Out-Null");
+            sb.AppendLine("      New-ItemProperty -Path $rk -Name 'Name' -Value ([string[]]$rr.Names) -PropertyType MultiString -Force -ErrorAction Stop | Out-Null");
+            sb.AppendLine("      New-ItemProperty -Path $rk -Name 'GenericDNSServers' -Value ([string]$rr.Srv) -PropertyType String -Force -ErrorAction Stop | Out-Null");
+            sb.AppendLine("      New-ItemProperty -Path $rk -Name 'IPSECCARestriction' -Value ([string]$rr.Ipsec) -PropertyType String -Force -ErrorAction Stop | Out-Null");
+            sb.AppendLine("      New-ItemProperty -Path $rk -Name 'ConfigOptions' -Value ([int]$rr.Cfg) -PropertyType DWord -Force -ErrorAction Stop | Out-Null");
+            sb.AppendLine("      New-ItemProperty -Path $rk -Name 'Comment' -Value ([string]$rr.Cmt) -PropertyType String -Force -ErrorAction Stop | Out-Null");
+            sb.AppendLine("      New-ItemProperty -Path $rk -Name 'DisplayName' -Value ([string]$rr.Disp) -PropertyType String -Force -ErrorAction Stop | Out-Null");
+            sb.AppendLine("    }");
+            sb.AppendLine("  }");
+        }
+
         public static async Task<(bool Success, string Message)> ApplyRulesAsync(
             IReadOnlyList<string> plannedNamespaces,
-            string listenIp)
+            string listenIp,
+            IReadOnlyList<NrptRuleInfo>? foreignRulesToTakeOver = null,
+            string? backupFilePath = null)
         {
             if (!IPAddress.TryParse(listenIp?.Trim(), out var parsedIp) ||
                 parsedIp.AddressFamily != AddressFamily.InterNetwork ||
@@ -419,13 +731,27 @@ namespace QuickDnsSwitcher.Services
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
 
+            var takeOverList = foreignRulesToTakeOver?.ToList() ?? new List<NrptRuleInfo>();
+            var existingBackups = LoadForeignBackups(backupFilePath);
+            var (remainingBackups, entriesToRestore) = ReconcileBackupsForApply(existingBackups, takeOverList, validNamespaces);
+
+            // Persist the merged backup BEFORE touching HKLM so no original foreign rule can be lost.
+            if (takeOverList.Count > 0 || existingBackups.Count > 0)
+            {
+                var preApplySnapshot = new List<ForeignNrptBackupEntry>(remainingBackups.Count + entriesToRestore.Count);
+                preApplySnapshot.AddRange(remainingBackups);
+                preApplySnapshot.AddRange(entriesToRestore);
+                SaveForeignBackups(preApplySnapshot, backupFilePath);
+            }
+
+            var takeOverKeys = takeOverList.Select(r => r.KeyName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             string ipText = parsedIp.ToString();
 
             if (NetworkDnsService.IsRunningAsAdministrator())
             {
                 try
                 {
-                    ApplyRulesDirectRegistry(validNamespaces, ipText);
+                    ApplyRulesDirectRegistry(validNamespaces, ipText, takeOverKeys, entriesToRestore);
                     await NetworkDnsService.FlushDnsCacheAsync().ConfigureAwait(false);
                 }
                 catch (Exception ex)
@@ -436,7 +762,7 @@ namespace QuickDnsSwitcher.Services
             else
             {
                 string errFile = NetworkDnsService.CreateTempErrorFilePath();
-                string script = BuildApplyNrptScript(validNamespaces, ipText, errFile);
+                string script = BuildApplyNrptScript(validNamespaces, ipText, errFile, null, takeOverKeys, entriesToRestore);
                 var (ok, err) = await NetworkDnsService.RunElevatedPowerShellAsync(script, errFile).ConfigureAwait(false);
                 if (!ok)
                 {
@@ -453,18 +779,28 @@ namespace QuickDnsSwitcher.Services
                 }
             }
 
+            if (entriesToRestore.Count > 0 || remainingBackups.Count != existingBackups.Count)
+            {
+                SaveForeignBackups(remainingBackups, backupFilePath);
+            }
+
             return (true, $"Применено правил NRPT: {validNamespaces.Count} -> {ipText}");
         }
 
-        public static async Task<(bool Success, string Message)> RemoveAllOwnedRulesAsync()
+        public static async Task<(bool Success, string Message)> RemoveAllOwnedRulesAsync(string? backupFilePath = null)
         {
+            var backups = LoadForeignBackups(backupFilePath);
+            int removed;
+
             if (NetworkDnsService.IsRunningAsAdministrator())
             {
                 try
                 {
-                    int removed = RemoveAllOwnedDirectRegistry();
+                    removed = RemoveAllOwnedDirectRegistry(backups);
                     await NetworkDnsService.FlushDnsCacheAsync().ConfigureAwait(false);
-                    return (true, $"Split-DNS отключён (удалено правил NRPT: {removed})");
+                    SaveForeignBackups(Array.Empty<ForeignNrptBackupEntry>(), backupFilePath);
+                    string restoreSuffix = backups.Count > 0 ? $", возвращено сторонних: {backups.Count}" : string.Empty;
+                    return (true, $"Split-DNS отключён (удалено правил NRPT: {removed}{restoreSuffix})");
                 }
                 catch (Exception ex)
                 {
@@ -473,11 +809,16 @@ namespace QuickDnsSwitcher.Services
             }
 
             string errFile = NetworkDnsService.CreateTempErrorFilePath();
-            string script = BuildRemoveNrptScript(errFile);
+            string script = BuildRemoveNrptScript(errFile, null, backups);
             var (ok, err) = await NetworkDnsService.RunElevatedPowerShellAsync(script, errFile).ConfigureAwait(false);
-            return ok
-                ? (true, "Split-DNS отключён, правила NRPT удалены")
-                : (false, err);
+            if (!ok)
+            {
+                return (false, err);
+            }
+
+            SaveForeignBackups(Array.Empty<ForeignNrptBackupEntry>(), backupFilePath);
+            string msgSuffix = backups.Count > 0 ? $" (возвращено сторонних правил: {backups.Count})" : string.Empty;
+            return (true, $"Split-DNS отключён, правила NRPT удалены{msgSuffix}");
         }
 
         private static void ScrubPoisonedParentValues(RegistryKey baseKey)
@@ -505,12 +846,64 @@ namespace QuickDnsSwitcher.Services
             }
         }
 
-        private static void ApplyRulesDirectRegistry(IReadOnlyList<string> namespaces, string listenIp)
+        private static void RestoreForeignRulesDirectRegistry(
+            RegistryKey baseKey,
+            IReadOnlyList<ForeignNrptBackupEntry>? entries)
+        {
+            if (entries == null || entries.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var entry in entries)
+            {
+                if (string.IsNullOrWhiteSpace(entry.KeyName) || entry.Namespaces.Count == 0)
+                {
+                    continue;
+                }
+
+                using (var existing = baseKey.OpenSubKey(entry.KeyName, writable: false))
+                {
+                    if (existing != null)
+                    {
+                        continue;
+                    }
+                }
+
+                using var ruleKey = baseKey.CreateSubKey(entry.KeyName, writable: true);
+                if (ruleKey == null)
+                {
+                    continue;
+                }
+
+                ruleKey.SetValue("Version", unchecked((int)entry.Version), RegistryValueKind.DWord);
+                ruleKey.SetValue("Name", entry.Namespaces.ToArray(), RegistryValueKind.MultiString);
+                ruleKey.SetValue("GenericDNSServers", entry.GenericDnsServers ?? string.Empty, RegistryValueKind.String);
+                ruleKey.SetValue("IPSECCARestriction", entry.IpsecCaRestriction ?? string.Empty, RegistryValueKind.String);
+                ruleKey.SetValue("ConfigOptions", unchecked((int)entry.ConfigOptions), RegistryValueKind.DWord);
+                ruleKey.SetValue("Comment", entry.Comment ?? string.Empty, RegistryValueKind.String);
+                ruleKey.SetValue("DisplayName", entry.DisplayName ?? string.Empty, RegistryValueKind.String);
+            }
+        }
+
+        private static void ApplyRulesDirectRegistry(
+            IReadOnlyList<string> namespaces,
+            string listenIp,
+            IReadOnlyList<string> takeOverKeys,
+            IReadOnlyList<ForeignNrptBackupEntry> entriesToRestore)
         {
             using var baseKey = Registry.LocalMachine.CreateSubKey(LocalNrptRegPath, writable: true)
                 ?? throw new InvalidOperationException("Не удалось открыть ключ реестра DnsPolicyConfig.");
 
             ScrubPoisonedParentValues(baseKey);
+
+            foreach (string tk in takeOverKeys)
+            {
+                if (!string.IsNullOrWhiteSpace(tk))
+                {
+                    baseKey.DeleteSubKeyTree(tk, throwOnMissingSubKey: false);
+                }
+            }
 
             var desiredKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -549,11 +942,13 @@ namespace QuickDnsSwitcher.Services
                     baseKey.DeleteSubKeyTree(existing, throwOnMissingSubKey: false);
                 }
             }
+
+            RestoreForeignRulesDirectRegistry(baseKey, entriesToRestore);
         }
 
-        private static int RemoveAllOwnedDirectRegistry()
+        private static int RemoveAllOwnedDirectRegistry(IReadOnlyList<ForeignNrptBackupEntry> entriesToRestore)
         {
-            using var baseKey = Registry.LocalMachine.OpenSubKey(LocalNrptRegPath, writable: true);
+            using var baseKey = Registry.LocalMachine.CreateSubKey(LocalNrptRegPath, writable: true);
             if (baseKey == null)
             {
                 return 0;
@@ -577,6 +972,7 @@ namespace QuickDnsSwitcher.Services
                 }
             }
 
+            RestoreForeignRulesDirectRegistry(baseKey, entriesToRestore);
             return removed;
         }
     }

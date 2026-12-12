@@ -76,9 +76,10 @@ jobs:
           - **QuickDnsSwitcher.exe** (~70 MB) — автономная portable-сборка для Windows 10/11 x64 (.NET 8 уже встроен, ничего устанавливать не нужно).
 
           ### Что нового в $($env:GITHUB_REF_NAME)
-          - **Исправлена ошибка Gemini `(1060)`** — в группу `Gemini / Google AI` для Split-DNS добавлены бэкенд-домены (`geminiweb-pa.clients6.google.com`, `waa-pa.clients6.google.com`, `push.clients6.google.com`, `proactivebackend-pa.googleapis.com`, `robinfrontend-pa.googleapis.com`, `content-push.googleapis.com`, `content.googleapis.com`, `gemini.app.google`, `labs.google`, `opal.google`, `jules.google`).
-          - **Точечный Split-DNS для отдельных сервисов (Windows NRPT + локальный DoH-релей)** — можно направлять через Smart DNS только нужные сервисы, не трогая весь остальной интернет.
-          - **Авто-пул релея с bootstrap-IP и защитой от сбоев** — `MagicDNS`, `Pereval.top`, `Malw.link`, проверка TCP:443, подавление AAAA/HTTPS от утечки IPv6, circuit-breaker, детект `Google /sorry/index` и живой журнал запросов.
+          - **Полная совместимость с Antigravity Bypass (совместная работа Gemini и Antigravity)** — больше не нужно отключать один инструмент ради другого:
+            - Браузерный `Gemini / AI Studio (веб)` полностью отделён от служебных доменов Antigravity (`Gemini API / Cloud Code`).
+            - Новая опция **«Забирать веб-домены у сторонних NRPT (с откатом)»** безопасно перехватывает веб-правила `gemini.google.com` и `aistudio.google.com` на выбранный в `QuickDnsSwitcher` DNS (например, `MagicDNS`) и автоматически восстанавливает их при отключении или снятии галочки, **не затрагивая служебные правила Antigravity**.
+          - **Точечный Split-DNS + Авто-пул релея** — одновременная работа глобального DNS (`DoH`) и выборочной маршрутизации отдельных сервисов через `127.0.0.63:53` с проверкой TCP:443 и детектом `Google /sorry/index`.
 
           ### Контрольная сумма (SHA256)
           ``````

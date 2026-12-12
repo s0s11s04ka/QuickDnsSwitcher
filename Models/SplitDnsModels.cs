@@ -32,6 +32,7 @@ namespace QuickDnsSwitcher.Models
         public bool SuppressIpv6AndHttpsRecords { get; set; } = true;
         public bool VerifyTcp443Liveness { get; set; } = true;
         public bool PreferSubstitutedOverPassthrough { get; set; } = true;
+        public bool TakeOverConflictingWebRules { get; set; } = true;
     }
 
     public class ServiceGroup

@@ -1125,6 +1125,7 @@ namespace QuickDnsSwitcher.Views
             SplitSingleProfileCombo.IsEnabled = !isAutoPool;
             SplitSuppressIpv6Check.IsChecked = split.SuppressIpv6AndHttpsRecords;
             SplitVerifyLivenessCheck.IsChecked = split.VerifyTcp443Liveness;
+            SplitTakeOverWebCheck.IsChecked = split.TakeOverConflictingWebRules;
             SplitCustomDomainsBox.Text = string.Join(Environment.NewLine, split.CustomDomains ?? new List<string>());
 
             RefreshSplitSingleComboItems();
@@ -1146,10 +1147,10 @@ namespace QuickDnsSwitcher.Views
                     }
                     else if (split.Enabled && inventory.OwnedRules.Count == 0 && NetworkDnsService.IsRunningAsAdministrator())
                     {
-                        var plan = NrptService.BuildCompatibilityPlan(inventory, _vm.CollectRequestedSplitNamespaces());
+                        var plan = NrptService.BuildCompatibilityPlan(inventory, _vm.CollectRequestedSplitNamespaces(), split.TakeOverConflictingWebRules);
                         if (plan.PlannedNamespaces.Count > 0)
                         {
-                            _ = NrptService.ApplyRulesAsync(plan.PlannedNamespaces, _relayServer.ListenIp!);
+                            _ = NrptService.ApplyRulesAsync(plan.PlannedNamespaces, _relayServer.ListenIp!, plan.ForeignRulesToTakeOver);
                         }
                     }
                     else if (inventory.OwnedRules.Count > 0 &&
@@ -1157,10 +1158,10 @@ namespace QuickDnsSwitcher.Views
                              !string.Equals(existingIp, _relayServer.ListenIp, StringComparison.Ordinal) &&
                              NetworkDnsService.IsRunningAsAdministrator())
                     {
-                        var plan = NrptService.BuildCompatibilityPlan(inventory, _vm.CollectRequestedSplitNamespaces());
+                        var plan = NrptService.BuildCompatibilityPlan(inventory, _vm.CollectRequestedSplitNamespaces(), split.TakeOverConflictingWebRules);
                         if (plan.PlannedNamespaces.Count > 0)
                         {
-                            _ = NrptService.ApplyRulesAsync(plan.PlannedNamespaces, _relayServer.ListenIp!);
+                            _ = NrptService.ApplyRulesAsync(plan.PlannedNamespaces, _relayServer.ListenIp!, plan.ForeignRulesToTakeOver);
                         }
                     }
                 }
@@ -1207,6 +1208,7 @@ namespace QuickDnsSwitcher.Views
             split.EnabledServiceIds = _vm.SplitServices.Where(s => s.IsEnabled).Select(s => s.Id).ToList();
             split.SuppressIpv6AndHttpsRecords = SplitSuppressIpv6Check.IsChecked == true;
             split.VerifyTcp443Liveness = SplitVerifyLivenessCheck.IsChecked == true;
+            split.TakeOverConflictingWebRules = SplitTakeOverWebCheck.IsChecked == true;
 
             var (validDomains, invalidLines) = MainViewModel.ParseCustomDomains(SplitCustomDomainsBox.Text);
             split.CustomDomains = validDomains;
@@ -1237,10 +1239,24 @@ namespace QuickDnsSwitcher.Views
             }
 
             // Annotate any service overlapping with foreign NRPT rules (e.g. ANTIGRAVITY-BYPASS-RUSSIA).
+            bool takeOverWeb = _vm.Settings.SplitDns.TakeOverConflictingWebRules;
             var conflictOwners = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var takeOverOwners = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var svc in _vm.SplitServices)
             {
-                var plan = NrptService.BuildCompatibilityPlan(inventory, svc.Domains);
+                var plan = NrptService.BuildCompatibilityPlan(inventory, svc.Domains, takeOverWeb);
+                foreach (var rule in plan.ForeignRulesToTakeOver)
+                {
+                    string owner = !string.IsNullOrWhiteSpace(rule.Comment)
+                        ? rule.Comment
+                        : (!string.IsNullOrWhiteSpace(rule.DisplayName) ? rule.DisplayName : rule.KeyName);
+                    if (svc.IsEnabled)
+                    {
+                        takeOverOwners.Add(owner);
+                    }
+                }
+
                 if (plan.SkippedConflicts.Count > 0)
                 {
                     var owners = plan.SkippedConflicts.Select(c => c.OwnerLabel).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -1249,7 +1265,7 @@ namespace QuickDnsSwitcher.Views
                         conflictOwners.Add(o);
                     }
                     svc.HasForeignConflict = true;
-                    svc.ForeignConflictNote = $"Перекрывается сторонним NRPT ({string.Join(", ", owners)}): пропущено правил {plan.SkippedConflicts.Count} из {svc.Domains.Count}.";
+                    svc.ForeignConflictNote = $"Перекрывается сторонним NRPT ({string.Join(", ", owners)}): пропущено правил {plan.SkippedConflicts.Count} из {svc.Domains.Count} (служебные домены не затрагиваются).";
                 }
                 else
                 {
@@ -1260,12 +1276,20 @@ namespace QuickDnsSwitcher.Views
 
             if (conflictOwners.Count > 0 && _vm.SplitServices.Any(s => s.IsEnabled && s.HasForeignConflict))
             {
-                SplitConflictText.Text = $"Обнаружены сторонние правила NRPT ({string.Join(", ", conflictOwners)}) — совпадающие домены не перезаписываются для сохранения совместимости.";
+                SplitConflictText.Text = $"Обнаружены сторонние правила NRPT ({string.Join(", ", conflictOwners)}) — совпадающие служебные домены не перезаписываются для сохранения совместимости.";
+                SplitConflictText.Foreground = new SolidColorBrush(Color.FromRgb(245, 158, 11));
+                SplitConflictText.Visibility = Visibility.Visible;
+            }
+            else if (takeOverOwners.Count > 0)
+            {
+                SplitConflictText.Text = $"Веб-домены, занятые сторонним NRPT ({string.Join(", ", takeOverOwners)}), переводятся на QuickDnsSwitcher с автоматическим возвратом при выключении; служебные правила Antigravity не затрагиваются.";
+                SplitConflictText.Foreground = new SolidColorBrush(Color.FromRgb(163, 163, 163));
                 SplitConflictText.Visibility = Visibility.Visible;
             }
             else if (inventory.GroupPolicyPresent)
             {
                 SplitConflictText.Text = "Обнаружены правила NRPT из групповой политики Windows (GPO) — локальные правила могут игнорироваться системой.";
+                SplitConflictText.Foreground = new SolidColorBrush(Color.FromRgb(245, 158, 11));
                 SplitConflictText.Visibility = Visibility.Visible;
             }
             else
@@ -1351,7 +1375,10 @@ namespace QuickDnsSwitcher.Views
                     return;
                 }
 
-                var plan = NrptService.BuildCompatibilityPlan(inventoryBefore, requestedNamespaces);
+                var plan = NrptService.BuildCompatibilityPlan(
+                    inventoryBefore,
+                    requestedNamespaces,
+                    _vm.Settings.SplitDns.TakeOverConflictingWebRules);
                 if (plan.PlannedNamespaces.Count == 0)
                 {
                     if (!hadOwnedRulesBefore)
@@ -1364,7 +1391,10 @@ namespace QuickDnsSwitcher.Views
                 }
 
                 SetStatus($"Применяю Split-DNS ({plan.PlannedNamespaces.Count} правил NRPT -> {_relayServer.ListenIp})...");
-                var (ok, msg) = await NrptService.ApplyRulesAsync(plan.PlannedNamespaces, _relayServer.ListenIp);
+                var (ok, msg) = await NrptService.ApplyRulesAsync(
+                    plan.PlannedNamespaces,
+                    _relayServer.ListenIp,
+                    plan.ForeignRulesToTakeOver);
 
                 if (!ok)
                 {
@@ -1380,9 +1410,16 @@ namespace QuickDnsSwitcher.Views
                 _vm.Settings.SplitDns.Enabled = true;
                 ProfileStorageService.Save(_vm.Settings);
 
-                string fullMsg = plan.SkippedConflicts.Count > 0
-                    ? $"{msg}. Пропущено из-за сторонних NRPT: {plan.SkippedConflicts.Count}"
-                    : msg;
+                var notes = new List<string>();
+                if (plan.ForeignRulesToTakeOver.Count > 0)
+                {
+                    notes.Add($"перехвачено веб-правил (с откатом): {plan.ForeignRulesToTakeOver.Count}");
+                }
+                if (plan.SkippedConflicts.Count > 0)
+                {
+                    notes.Add($"пропущено защищённых/сторонних: {plan.SkippedConflicts.Count}");
+                }
+                string fullMsg = notes.Count > 0 ? $"{msg} ({string.Join(", ", notes)})" : msg;
                 SetStatus(fullMsg);
                 UpdateActiveDnsState();
             }
