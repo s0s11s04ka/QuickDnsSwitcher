@@ -75,11 +75,10 @@ jobs:
 
           - **QuickDnsSwitcher.exe** (~70 MB) — автономная portable-сборка для Windows 10/11 x64 (.NET 8 уже встроен, ничего устанавливать не нужно).
 
-          ### Что нового в v2.0.0
-          - **Точечный Split-DNS для отдельных сервисов (Windows NRPT + локальный DoH-релей)** — можно направлять через Smart DNS только ChatGPT, Claude, Gemini / AI Studio, Copilot, Grok, Perplexity, Cursor / Windsurf, Notion, JetBrains, Spotify и свои домены, не трогая весь остальной интернет.
-          - **Авто-пул релея с bootstrap-IP и защитой от сбоев** — выбор лучшего рабочего прокси (`MagicDNS`, `Pereval.top`, `Malw.link`), проверка TCP:443, подавление AAAA/HTTPS от утечки IPv6, circuit-breaker, детект `Google /sorry/index` и живой журнал запросов.
-          - **Безопасное сосуществование NRPT** — не затирает сторонние правила NRPT (например, `ANTIGRAVITY-BYPASS-RUSSIA`) и исправляет передачу длинных UAC PowerShell-скриптов.
-          - **Добавлен `Pereval.top DNS`** и обновлён порядок серверов `MagicDNS`.
+          ### Что нового в $($env:GITHUB_REF_NAME)
+          - **Исправлена ошибка Gemini `(1060)`** — в группу `Gemini / Google AI` для Split-DNS добавлены бэкенд-домены (`geminiweb-pa.clients6.google.com`, `waa-pa.clients6.google.com`, `push.clients6.google.com`, `proactivebackend-pa.googleapis.com`, `robinfrontend-pa.googleapis.com`, `content-push.googleapis.com`, `content.googleapis.com`, `gemini.app.google`, `labs.google`, `opal.google`, `jules.google`).
+          - **Точечный Split-DNS для отдельных сервисов (Windows NRPT + локальный DoH-релей)** — можно направлять через Smart DNS только нужные сервисы, не трогая весь остальной интернет.
+          - **Авто-пул релея с bootstrap-IP и защитой от сбоев** — `MagicDNS`, `Pereval.top`, `Malw.link`, проверка TCP:443, подавление AAAA/HTTPS от утечки IPv6, circuit-breaker, детект `Google /sorry/index` и живой журнал запросов.
 
           ### Контрольная сумма (SHA256)
           ``````

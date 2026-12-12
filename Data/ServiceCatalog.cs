@@ -86,7 +86,25 @@ namespace QuickDnsSwitcher.Data
                         ".deepmind.com",
                         "cloudcode-pa.googleapis.com",
                         "daily-cloudcode-pa.googleapis.com",
-                        "aicode.googleapis.com"
+                        "aicode.googleapis.com",
+                        "geminiweb-pa.clients6.google.com",
+                        ".geminiweb-pa.clients6.google.com",
+                        "waa-pa.clients6.google.com",
+                        "push.clients6.google.com",
+                        "proactivebackend-pa.googleapis.com",
+                        "robinfrontend-pa.googleapis.com",
+                        "content-push.googleapis.com",
+                        "content.googleapis.com",
+                        "gemini.app.google",
+                        ".gemini.app.google",
+                        "jules.google.com",
+                        ".jules.google.com",
+                        "jules.google",
+                        ".jules.google",
+                        "labs.google",
+                        ".labs.google",
+                        "opal.google",
+                        ".opal.google"
                     }
                 },
                 new ServiceGroup
