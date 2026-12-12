@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -21,10 +22,13 @@ namespace QuickDnsSwitcher.Views
     {
         private readonly MainViewModel _vm;
         private readonly TrayIconService _trayService;
+        private readonly SmartRelayResolver _relayResolver;
+        private readonly LocalDnsRelayServer _relayServer;
         private readonly SemaphoreSlim _dnsOperationLock = new SemaphoreSlim(1, 1);
         private bool _isInitializing = true;
         private bool _forceExit;
         private bool _isStatusExpanded;
+        private bool _isRelayLogExpanded;
         private string _fullStatusMessage = string.Empty;
         private CancellationTokenSource? _testAllCts;
         private UpdateInfo? _pendingUpdate;
@@ -38,14 +42,20 @@ namespace QuickDnsSwitcher.Views
             _vm = new MainViewModel();
             ProfilesItemsControl.ItemsSource = _vm.FilteredProfiles;
 
+            _relayResolver = new SmartRelayResolver();
+            _relayServer = new LocalDnsRelayServer();
+            _relayResolver.LogUpdated += () => Dispatcher.BeginInvoke(RefreshSplitRelayLogUi);
+
             _trayService = new TrayIconService();
             _trayService.ShowWindowRequested += ShowAndActivateWindow;
             _trayService.ApplyProfileRequested += p => Dispatcher.InvokeAsync(() => ApplyProfileAsync(p));
+            _trayService.ToggleSplitDnsRequested += () => Dispatcher.InvokeAsync(ToggleSplitDnsFromTrayAsync);
             _trayService.ResetDhcpRequested += () => Dispatcher.InvokeAsync(ResetDhcpAsync);
             _trayService.FlushDnsRequested += () => Dispatcher.InvokeAsync(FlushDnsAsync);
-            _trayService.ExitRequested += ExitApplication;
+            _trayService.ExitRequested += () => Dispatcher.InvokeAsync(RequestUserExitAsync);
 
             LoadSettingsToUi();
+            InitializeSplitDnsOnStartup();
             UpdateCategoryCounts();
             UpdateAdminBadge();
             RefreshAdapters();
@@ -126,12 +136,25 @@ namespace QuickDnsSwitcher.Views
                 p.IsActive = false;
             }
 
+            var nrptInventory = NrptService.GetInventory();
+            bool hasOwnedNrpt = nrptInventory.OwnedRules.Count > 0;
+            bool splitActive = _relayServer.IsRunning && hasOwnedNrpt;
+            int enabledServices = _vm.SplitServices.Count(s => s.IsEnabled);
+
             if (adapter == null)
             {
-                ActiveDnsText.Text = "Нет активных адаптеров";
+                ActiveDnsText.Text = splitActive
+                    ? $"Нет адаптеров · Split-DNS ({_relayServer.ListenIp})"
+                    : "Нет активных адаптеров";
                 ActiveDnsText.ToolTip = null;
                 ActiveStatusDot.Fill = new SolidColorBrush(Color.FromRgb(248, 113, 113));
-                _trayService.RebuildMenu(_vm.AllProfiles, "Нет адаптера", TrayBadgeState.Dhcp);
+                _trayService.RebuildMenu(
+                    _vm.AllProfiles,
+                    "Нет адаптера",
+                    splitActive ? TrayBadgeState.SmartAi : TrayBadgeState.Dhcp,
+                    splitActive,
+                    enabledServices);
+                UpdateSplitDnsUiState(nrptInventory);
                 return;
             }
 
@@ -157,11 +180,12 @@ namespace QuickDnsSwitcher.Views
                                 adapter.HasActiveIpv6Dns;
 
             string ipv6WarningTag = ipv6LeakRisk ? " · ⚠ IPv6 DNS" : string.Empty;
+            string splitTag = splitActive ? $" · Split ({enabledServices})" : (hasOwnedNrpt ? " · Split (релей ост.)" : string.Empty);
 
             if (activeProfile != null)
             {
                 activeProfile.IsActive = true;
-                ActiveDnsText.Text = $"{activeProfile.Name} · {adapter.CurrentDnsSummary}{dohTag}{ipv6WarningTag}";
+                ActiveDnsText.Text = $"{activeProfile.Name} · {adapter.CurrentDnsSummary}{dohTag}{ipv6WarningTag}{splitTag}";
 
                 if (ipv6LeakRisk)
                 {
@@ -171,35 +195,40 @@ namespace QuickDnsSwitcher.Views
                 else
                 {
                     ActiveDnsText.ToolTip = adapter.HasActiveIpv6Dns ? $"IPv6 DNS: {adapter.Ipv6DnsSummary}" : null;
-                    ActiveStatusDot.Fill = activeProfile.Category == DnsCategory.SmartAi
+                    ActiveStatusDot.Fill = (activeProfile.Category == DnsCategory.SmartAi || splitActive)
                         ? new SolidColorBrush(Color.FromRgb(74, 222, 128))
                         : new SolidColorBrush(Color.FromRgb(229, 229, 229));
                 }
 
-                badgeState = activeProfile.Category == DnsCategory.SmartAi
+                badgeState = (activeProfile.Category == DnsCategory.SmartAi || splitActive)
                     ? TrayBadgeState.SmartAi
                     : TrayBadgeState.Public;
 
-                trayStatus = $"{activeProfile.Name} ({currentPrimary}){dohTag}";
+                trayStatus = $"{activeProfile.Name} ({currentPrimary}){dohTag}{splitTag}";
             }
             else if (adapter.IsDhcpDns)
             {
-                ActiveDnsText.Text = adapter.CurrentDnsSummary;
+                ActiveDnsText.Text = $"{adapter.CurrentDnsSummary}{splitTag}";
                 ActiveDnsText.ToolTip = adapter.HasActiveIpv6Dns ? $"IPv6 DNS: {adapter.Ipv6DnsSummary}" : null;
-                ActiveStatusDot.Fill = new SolidColorBrush(Color.FromRgb(102, 102, 102));
-                badgeState = TrayBadgeState.Dhcp;
-                trayStatus = "DHCP (Авто)";
+                ActiveStatusDot.Fill = splitActive
+                    ? new SolidColorBrush(Color.FromRgb(74, 222, 128))
+                    : new SolidColorBrush(Color.FromRgb(102, 102, 102));
+                badgeState = splitActive ? TrayBadgeState.SmartAi : TrayBadgeState.Dhcp;
+                trayStatus = splitActive ? $"DHCP + Split-DNS ({enabledServices})" : "DHCP (Авто)";
             }
             else
             {
-                ActiveDnsText.Text = $"{adapter.CurrentDnsSummary}{dohTag}";
+                ActiveDnsText.Text = $"{adapter.CurrentDnsSummary}{dohTag}{splitTag}";
                 ActiveDnsText.ToolTip = adapter.HasActiveIpv6Dns ? $"IPv6 DNS: {adapter.Ipv6DnsSummary}" : null;
-                ActiveStatusDot.Fill = new SolidColorBrush(Color.FromRgb(229, 229, 229));
-                badgeState = TrayBadgeState.Public;
-                trayStatus = $"{currentPrimary}{dohTag}";
+                ActiveStatusDot.Fill = splitActive
+                    ? new SolidColorBrush(Color.FromRgb(74, 222, 128))
+                    : new SolidColorBrush(Color.FromRgb(229, 229, 229));
+                badgeState = splitActive ? TrayBadgeState.SmartAi : TrayBadgeState.Public;
+                trayStatus = $"{currentPrimary}{dohTag}{splitTag}";
             }
 
-            _trayService.RebuildMenu(_vm.AllProfiles, trayStatus, badgeState);
+            _trayService.RebuildMenu(_vm.AllProfiles, trayStatus, badgeState, splitActive, enabledServices);
+            UpdateSplitDnsUiState(nrptInventory);
         }
 
         private void UpdateCategoryCounts()
@@ -211,12 +240,37 @@ namespace QuickDnsSwitcher.Views
             CatPublicText.Text = $"Публичные ({pub})";
             CatPrivacyText.Text = $"AdBlock ({priv})";
             CatCustomText.Text = $"Мои профили ({custom})";
+            UpdateSplitSidebarLabel();
+        }
+
+        private void UpdateSplitSidebarLabel()
+        {
+            if (CatSplitDnsText == null)
+            {
+                return;
+            }
+            int enabledCount = _vm.SplitServices.Count(s => s.IsEnabled);
+            CatSplitDnsText.Text = $"Сервисы ({enabledCount})";
         }
 
         private void ApplyFilters()
         {
             if (_vm == null)
             {
+                return;
+            }
+
+            bool isSplitView = CatSplitDns?.IsChecked == true;
+            if (ProfilesScrollViewer != null && SplitDnsScrollViewer != null)
+            {
+                ProfilesScrollViewer.Visibility = isSplitView ? Visibility.Collapsed : Visibility.Visible;
+                SplitDnsScrollViewer.Visibility = isSplitView ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            if (isSplitView)
+            {
+                UpdateSplitDnsUiState(NrptService.GetInventory());
+                RefreshSplitRelayLogUi();
                 return;
             }
 
@@ -540,13 +594,18 @@ namespace QuickDnsSwitcher.Views
 
             var app = Application.Current as App;
             app?.ReleaseSingleInstanceMutex();
+            _relayServer.Stop();
 
             if (NetworkDnsService.RelaunchAsAdministrator())
             {
-                ExitApplication();
+                ExitApplication(skipSplitDnsPrompt: true);
             }
             else
             {
+                if (_vm.Settings.SplitDns.Enabled || NrptService.GetInventory().OwnedRules.Count > 0)
+                {
+                    _relayServer.Start(_relayResolver);
+                }
                 app?.TryReacquireSingleInstanceMutex();
                 SetStatus("Повышение прав отменено", isError: true);
             }
@@ -722,6 +781,39 @@ namespace QuickDnsSwitcher.Views
             }
         }
 
+        private void CtxUseForSplitDns_Click(object sender, RoutedEventArgs e)
+        {
+            if (GetProfileFromContextMenuItem(sender) is not DnsProfile profile)
+            {
+                return;
+            }
+
+            _isInitializing = true;
+            _vm.Settings.SplitDns.UpstreamMode = SplitUpstreamMode.SingleProfile;
+            _vm.Settings.SplitDns.SingleProfileId = profile.Id;
+            RefreshSplitSingleComboItems();
+            SplitModeSingle.IsChecked = true;
+            SplitModeAutoPool.IsChecked = false;
+            SplitPoolPanel.Visibility = Visibility.Collapsed;
+            SplitSingleProfileCombo.IsEnabled = true;
+            _isInitializing = false;
+
+            ProfileStorageService.Save(_vm.Settings);
+            CatSplitDns.IsChecked = true;
+
+            if (_vm.Settings.SplitDns.Enabled || NrptService.GetInventory().OwnedRules.Count > 0)
+            {
+                ConfigureRelayFromSettings();
+                _ = NetworkDnsService.FlushDnsCacheAsync();
+                SetStatus($"Источник Split-DNS переключён на {profile.Name}");
+                UpdateActiveDnsState();
+            }
+            else
+            {
+                SetStatus($"Выбран {profile.Name} для Split-DNS — нажмите «Включить»");
+            }
+        }
+
         private async void CtxTest_Click(object sender, RoutedEventArgs e)
         {
             if (GetProfileFromContextMenuItem(sender) is DnsProfile profile)
@@ -811,6 +903,7 @@ namespace QuickDnsSwitcher.Views
             if (dlg.ShowDialog() == true && dlg.ResultProfile != null)
             {
                 _vm.AddCustomProfile(dlg.ResultProfile);
+                RefreshSplitSingleComboItems();
                 UpdateCategoryCounts();
                 ApplyFilters();
                 UpdateActiveDnsState();
@@ -829,6 +922,7 @@ namespace QuickDnsSwitcher.Views
             if (dlg.ShowDialog() == true && dlg.ResultProfile != null)
             {
                 _vm.UpdateCustomProfile(profile, dlg.ResultProfile);
+                RefreshSplitSingleComboItems();
                 UpdateCategoryCounts();
                 ApplyFilters();
                 UpdateActiveDnsState();
@@ -852,6 +946,7 @@ namespace QuickDnsSwitcher.Views
             if (answer == MessageBoxResult.Yes)
             {
                 _vm.DeleteCustomProfile(profile);
+                RefreshSplitSingleComboItems();
                 UpdateCategoryCounts();
                 ApplyFilters();
                 UpdateActiveDnsState();
@@ -873,6 +968,7 @@ namespace QuickDnsSwitcher.Views
                 {
                     var imported = ProfileStorageService.ImportProfiles(dlg.FileName);
                     int added = _vm.ImportCustomProfiles(imported);
+                    RefreshSplitSingleComboItems();
                     UpdateCategoryCounts();
                     ApplyFilters();
                     UpdateActiveDnsState();
@@ -994,18 +1090,545 @@ namespace QuickDnsSwitcher.Views
                 UpdateButton.Content = $"Загрузка {pct}%";
             });
 
+            _relayServer.Stop();
             var (ok, shouldExit, msg) = await UpdateService.DownloadAndInstallUpdateAsync(_pendingUpdate, progress);
             SetStatus(msg, isError: !ok);
 
             if (ok && shouldExit)
             {
                 (Application.Current as App)?.ReleaseSingleInstanceMutex();
-                ExitApplication();
+                ExitApplication(skipSplitDnsPrompt: true);
                 return;
+            }
+
+            if (_vm.Settings.SplitDns.Enabled || NrptService.GetInventory().OwnedRules.Count > 0)
+            {
+                _relayServer.Start(_relayResolver);
             }
 
             UpdateButton.Content = $"Обновить до {_pendingUpdate.TagName}?";
             UpdateButton.IsEnabled = true;
+        }
+
+        // ==================== SPLIT-DNS & LOCAL RELAY ====================
+
+        private void InitializeSplitDnsOnStartup()
+        {
+            SplitServicesControl.ItemsSource = _vm.SplitServices;
+            SplitPoolProvidersControl.ItemsSource = _vm.SplitPoolProviders;
+
+            var split = _vm.Settings.SplitDns;
+            bool isAutoPool = split.UpstreamMode == SplitUpstreamMode.AutoPool;
+            SplitModeAutoPool.IsChecked = isAutoPool;
+            SplitModeSingle.IsChecked = !isAutoPool;
+            SplitPoolPanel.Visibility = isAutoPool ? Visibility.Visible : Visibility.Collapsed;
+            SplitSingleProfileCombo.IsEnabled = !isAutoPool;
+            SplitSuppressIpv6Check.IsChecked = split.SuppressIpv6AndHttpsRecords;
+            SplitVerifyLivenessCheck.IsChecked = split.VerifyTcp443Liveness;
+            SplitCustomDomainsBox.Text = string.Join(Environment.NewLine, split.CustomDomains ?? new List<string>());
+
+            RefreshSplitSingleComboItems();
+            ConfigureRelayFromSettings();
+
+            var inventory = NrptService.GetInventory();
+            if (split.Enabled || inventory.OwnedRules.Count > 0)
+            {
+                string? existingIp = inventory.OwnedRules
+                    .Select(r => r.GenericDnsServers)
+                    .FirstOrDefault(s => !string.IsNullOrWhiteSpace(s));
+
+                if (_relayServer.Start(_relayResolver, existingIp))
+                {
+                    if (!split.Enabled && inventory.OwnedRules.Count > 0)
+                    {
+                        split.Enabled = true;
+                        ProfileStorageService.Save(_vm.Settings);
+                    }
+                    else if (split.Enabled && inventory.OwnedRules.Count == 0 && NetworkDnsService.IsRunningAsAdministrator())
+                    {
+                        var plan = NrptService.BuildCompatibilityPlan(inventory, _vm.CollectRequestedSplitNamespaces());
+                        if (plan.PlannedNamespaces.Count > 0)
+                        {
+                            _ = NrptService.ApplyRulesAsync(plan.PlannedNamespaces, _relayServer.ListenIp!);
+                        }
+                    }
+                    else if (inventory.OwnedRules.Count > 0 &&
+                             !string.IsNullOrWhiteSpace(existingIp) &&
+                             !string.Equals(existingIp, _relayServer.ListenIp, StringComparison.Ordinal) &&
+                             NetworkDnsService.IsRunningAsAdministrator())
+                    {
+                        var plan = NrptService.BuildCompatibilityPlan(inventory, _vm.CollectRequestedSplitNamespaces());
+                        if (plan.PlannedNamespaces.Count > 0)
+                        {
+                            _ = NrptService.ApplyRulesAsync(plan.PlannedNamespaces, _relayServer.ListenIp!);
+                        }
+                    }
+                }
+                else
+                {
+                    SetStatus(_relayServer.LastError ?? "Не удалось запустить локальный DNS-релей", isError: true);
+                }
+            }
+        }
+
+        private void RefreshSplitSingleComboItems()
+        {
+            var candidates = _vm.GetAllSplitUpstreamCandidates();
+            SplitSingleProfileCombo.ItemsSource = candidates;
+
+            string? targetId = _vm.Settings.SplitDns.SingleProfileId;
+            var selected = candidates.FirstOrDefault(p => string.Equals(p.Id, targetId, StringComparison.OrdinalIgnoreCase))
+                           ?? candidates.FirstOrDefault();
+            SplitSingleProfileCombo.SelectedItem = selected;
+            if (selected != null)
+            {
+                _vm.Settings.SplitDns.SingleProfileId = selected.Id;
+            }
+        }
+
+        private void ConfigureRelayFromSettings()
+        {
+            var split = _vm.Settings.SplitDns;
+            _relayResolver.Configure(
+                split.UpstreamMode,
+                _vm.GetActiveSplitPoolProfiles(),
+                _vm.GetSelectedSingleSplitProfile(),
+                split.SuppressIpv6AndHttpsRecords,
+                split.VerifyTcp443Liveness,
+                split.PreferSubstitutedOverPassthrough);
+        }
+
+        private void PersistSplitControlsToSettings(bool validateCustomDomains)
+        {
+            var split = _vm.Settings.SplitDns;
+            split.UpstreamMode = SplitModeSingle.IsChecked == true ? SplitUpstreamMode.SingleProfile : SplitUpstreamMode.AutoPool;
+            split.PoolProfileIds = _vm.SplitPoolProviders.Where(p => p.IsInPool).Select(p => p.Id).ToList();
+            split.SingleProfileId = (SplitSingleProfileCombo.SelectedItem as DnsProfile)?.Id ?? split.SingleProfileId;
+            split.EnabledServiceIds = _vm.SplitServices.Where(s => s.IsEnabled).Select(s => s.Id).ToList();
+            split.SuppressIpv6AndHttpsRecords = SplitSuppressIpv6Check.IsChecked == true;
+            split.VerifyTcp443Liveness = SplitVerifyLivenessCheck.IsChecked == true;
+
+            var (validDomains, invalidLines) = MainViewModel.ParseCustomDomains(SplitCustomDomainsBox.Text);
+            split.CustomDomains = validDomains;
+
+            if (validateCustomDomains && invalidLines.Count > 0)
+            {
+                SetStatus($"Пропущены некорректные домены: {string.Join(", ", invalidLines)}", isError: true);
+            }
+
+            ProfileStorageService.Save(_vm.Settings);
+        }
+
+        private void UpdateSplitDnsUiState(NrptInventory? inventory = null)
+        {
+            if (SplitPanelStatusText == null)
+            {
+                return;
+            }
+
+            inventory ??= NrptService.GetInventory();
+            bool hasOwnedNrpt = inventory.OwnedRules.Count > 0;
+            bool relayRunning = _relayServer.IsRunning;
+            bool fullyActive = hasOwnedNrpt && relayRunning;
+
+            foreach (var item in _vm.SplitPoolProviders)
+            {
+                item.HealthText = _relayResolver.GetProviderHealthText(item.Id);
+            }
+
+            // Annotate any service overlapping with foreign NRPT rules (e.g. ANTIGRAVITY-BYPASS-RUSSIA).
+            var conflictOwners = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var svc in _vm.SplitServices)
+            {
+                var plan = NrptService.BuildCompatibilityPlan(inventory, svc.Domains);
+                if (plan.SkippedConflicts.Count > 0)
+                {
+                    var owners = plan.SkippedConflicts.Select(c => c.OwnerLabel).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    foreach (var o in owners)
+                    {
+                        conflictOwners.Add(o);
+                    }
+                    svc.HasForeignConflict = true;
+                    svc.ForeignConflictNote = $"Перекрывается сторонним NRPT ({string.Join(", ", owners)}): пропущено правил {plan.SkippedConflicts.Count} из {svc.Domains.Count}.";
+                }
+                else
+                {
+                    svc.HasForeignConflict = false;
+                    svc.ForeignConflictNote = string.Empty;
+                }
+            }
+
+            if (conflictOwners.Count > 0 && _vm.SplitServices.Any(s => s.IsEnabled && s.HasForeignConflict))
+            {
+                SplitConflictText.Text = $"Обнаружены сторонние правила NRPT ({string.Join(", ", conflictOwners)}) — совпадающие домены не перезаписываются для сохранения совместимости.";
+                SplitConflictText.Visibility = Visibility.Visible;
+            }
+            else if (inventory.GroupPolicyPresent)
+            {
+                SplitConflictText.Text = "Обнаружены правила NRPT из групповой политики Windows (GPO) — локальные правила могут игнорироваться системой.";
+                SplitConflictText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                SplitConflictText.Visibility = Visibility.Collapsed;
+            }
+
+            if (fullyActive)
+            {
+                SplitPanelDot.Fill = new SolidColorBrush(Color.FromRgb(74, 222, 128));
+                SplitSidebarDot.Fill = new SolidColorBrush(Color.FromRgb(74, 222, 128));
+                SplitPanelStatusText.Text = $"Активен · {_relayServer.ListenIp}:{_relayServer.ListenPort} · {inventory.OwnedRules.Count} правил NRPT";
+                SplitPanelStatusText.Foreground = new SolidColorBrush(Color.FromRgb(212, 212, 212));
+                SplitApplyButton.Content = "Применить";
+                SplitDisableButton.IsEnabled = true;
+            }
+            else if (hasOwnedNrpt && !relayRunning)
+            {
+                SplitPanelDot.Fill = new SolidColorBrush(Color.FromRgb(245, 158, 11));
+                SplitSidebarDot.Fill = new SolidColorBrush(Color.FromRgb(245, 158, 11));
+                SplitPanelStatusText.Text = $"NRPT активны ({inventory.OwnedRules.Count}), но локальный релей остановлен";
+                SplitPanelStatusText.Foreground = new SolidColorBrush(Color.FromRgb(245, 158, 11));
+                SplitApplyButton.Content = "Запустить";
+                SplitDisableButton.IsEnabled = true;
+            }
+            else
+            {
+                SplitPanelDot.Fill = new SolidColorBrush(Color.FromRgb(102, 102, 102));
+                SplitSidebarDot.Fill = new SolidColorBrush(Color.FromRgb(82, 82, 82));
+                SplitPanelStatusText.Text = "Выключен · обычный DNS адаптера";
+                SplitPanelStatusText.Foreground = new SolidColorBrush(Color.FromRgb(154, 154, 154));
+                SplitApplyButton.Content = "Включить";
+                SplitDisableButton.IsEnabled = false;
+            }
+
+            UpdateSplitSidebarLabel();
+        }
+
+        private async Task ApplySplitDnsAsync()
+        {
+            if (!await _dnsOperationLock.WaitAsync(0))
+            {
+                SetStatus("Подождите завершения текущей операции DNS...");
+                return;
+            }
+
+            try
+            {
+                PersistSplitControlsToSettings(validateCustomDomains: true);
+                var requestedNamespaces = _vm.CollectRequestedSplitNamespaces();
+                if (requestedNamespaces.Count == 0)
+                {
+                    SetStatus("Выберите хотя бы один сервис или добавьте корректный домен", isError: true);
+                    return;
+                }
+
+                if (_vm.Settings.SplitDns.UpstreamMode == SplitUpstreamMode.AutoPool)
+                {
+                    if (_vm.GetActiveSplitPoolProfiles().Count == 0)
+                    {
+                        SetStatus("Выберите хотя бы одного провайдера в пуле", isError: true);
+                        return;
+                    }
+                }
+                else if (_vm.GetSelectedSingleSplitProfile() == null)
+                {
+                    SetStatus("Выберите DNS-профиль для режима одного провайдера", isError: true);
+                    return;
+                }
+
+                ConfigureRelayFromSettings();
+
+                var inventoryBefore = NrptService.GetInventory();
+                bool hadOwnedRulesBefore = inventoryBefore.OwnedRules.Count > 0;
+                string? preferredIp = inventoryBefore.OwnedRules
+                    .Select(r => r.GenericDnsServers)
+                    .FirstOrDefault(s => !string.IsNullOrWhiteSpace(s));
+
+                if (!_relayServer.Start(_relayResolver, preferredIp) || string.IsNullOrWhiteSpace(_relayServer.ListenIp))
+                {
+                    SetStatus(_relayServer.LastError ?? "Не удалось запустить локальный DNS-релей", isError: true);
+                    UpdateActiveDnsState();
+                    return;
+                }
+
+                var plan = NrptService.BuildCompatibilityPlan(inventoryBefore, requestedNamespaces);
+                if (plan.PlannedNamespaces.Count == 0)
+                {
+                    if (!hadOwnedRulesBefore)
+                    {
+                        _relayServer.Stop();
+                    }
+                    SetStatus("Все выбранные домены уже управляются сторонними правилами NRPT или GPO", isError: true);
+                    UpdateActiveDnsState();
+                    return;
+                }
+
+                SetStatus($"Применяю Split-DNS ({plan.PlannedNamespaces.Count} правил NRPT -> {_relayServer.ListenIp})...");
+                var (ok, msg) = await NrptService.ApplyRulesAsync(plan.PlannedNamespaces, _relayServer.ListenIp);
+
+                if (!ok)
+                {
+                    if (!hadOwnedRulesBefore)
+                    {
+                        _relayServer.Stop();
+                    }
+                    SetStatus(msg, isError: true);
+                    UpdateActiveDnsState();
+                    return;
+                }
+
+                _vm.Settings.SplitDns.Enabled = true;
+                ProfileStorageService.Save(_vm.Settings);
+
+                string fullMsg = plan.SkippedConflicts.Count > 0
+                    ? $"{msg}. Пропущено из-за сторонних NRPT: {plan.SkippedConflicts.Count}"
+                    : msg;
+                SetStatus(fullMsg);
+                UpdateActiveDnsState();
+            }
+            finally
+            {
+                _dnsOperationLock.Release();
+            }
+        }
+
+        private async Task DisableSplitDnsAsync()
+        {
+            if (!await _dnsOperationLock.WaitAsync(0))
+            {
+                SetStatus("Подождите завершения текущей операции DNS...");
+                return;
+            }
+
+            try
+            {
+                SetStatus("Отключаю Split-DNS...");
+                var (ok, msg) = await NrptService.RemoveAllOwnedRulesAsync();
+                if (!ok)
+                {
+                    SetStatus(msg, isError: true);
+                    UpdateActiveDnsState();
+                    return;
+                }
+
+                _relayServer.Stop();
+                _vm.Settings.SplitDns.Enabled = false;
+                ProfileStorageService.Save(_vm.Settings);
+
+                foreach (var svc in _vm.SplitServices)
+                {
+                    svc.DiagStatusText = "—";
+                    svc.DiagTooltip = string.Empty;
+                    svc.DiagState = DnsTestState.Unknown;
+                }
+
+                SetStatus(msg);
+                UpdateActiveDnsState();
+            }
+            finally
+            {
+                _dnsOperationLock.Release();
+            }
+        }
+
+        private async Task ToggleSplitDnsFromTrayAsync()
+        {
+            var inventory = NrptService.GetInventory();
+            if (_relayServer.IsRunning && inventory.OwnedRules.Count > 0)
+            {
+                await DisableSplitDnsAsync();
+            }
+            else
+            {
+                await ApplySplitDnsAsync();
+            }
+        }
+
+        private async Task VerifySplitDnsAsync()
+        {
+            var enabled = _vm.SplitServices.Where(s => s.IsEnabled).ToList();
+            if (enabled.Count == 0)
+            {
+                SetStatus("Отметьте хотя бы один сервис для проверки", isError: true);
+                return;
+            }
+
+            SplitVerifyButton.IsEnabled = false;
+            SetStatus($"Проверяю {enabled.Count} сервисов через системный DNS...");
+
+            foreach (var svc in enabled)
+            {
+                svc.DiagStatusText = "...";
+                svc.DiagState = DnsTestState.Unknown;
+                svc.DiagTooltip = "Идёт проверка...";
+            }
+
+            try
+            {
+                string listenIp = _relayServer.ListenIp ?? LocalDnsRelayServer.LoopbackBindPool[0];
+                var (relayHealthy, relayError, results) = await _relayResolver.VerifyServicesAsync(
+                    listenIp,
+                    enabled.Select(s => s.Group).ToList());
+
+                var byId = enabled.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
+                foreach (var r in results)
+                {
+                    if (byId.TryGetValue(r.ServiceId, out var item))
+                    {
+                        item.DiagStatusText = r.StatusText;
+                        item.DiagTooltip = r.DetailText;
+                        item.DiagState = r.State;
+                    }
+                }
+
+                int okCount = results.Count(r => r.Success);
+                if (!_relayServer.IsRunning || !relayHealthy)
+                {
+                    SetStatus(
+                        $"Релей: {(string.IsNullOrWhiteSpace(relayError) ? "не запущен" : relayError)} · Доступно сервисов: {okCount}/{results.Count}",
+                        isError: !relayHealthy);
+                }
+                else
+                {
+                    SetStatus($"Проверка Split-DNS: релей OK · доступно {okCount} из {results.Count} сервисов");
+                }
+
+                UpdateSplitDnsUiState();
+            }
+            finally
+            {
+                SplitVerifyButton.IsEnabled = true;
+            }
+        }
+
+        private void RefreshSplitRelayLogUi()
+        {
+            if (!_isRelayLogExpanded || SplitRelayLogBox == null)
+            {
+                return;
+            }
+
+            var logs = _relayResolver.GetRecentLogs();
+            if (logs.Count == 0)
+            {
+                SplitRelayLogBox.Text = "Журнал пуст — запросы появятся после включения Split-DNS и обращения к выбранным сервисам.";
+                return;
+            }
+
+            SplitRelayLogBox.Text = string.Join(Environment.NewLine, logs.Select(l =>
+            {
+                string verdictTag = l.Verdict switch
+                {
+                    RelayVerdict.Substituted => "PROXY",
+                    RelayVerdict.Passthrough => "DIRECT",
+                    RelayVerdict.Rejected => "REJECT",
+                    _ => "OK"
+                };
+                return $"[{l.Timestamp:HH:mm:ss}] {l.Domain,-34} -> {l.ResultSummary,-17} ({l.ProviderName} · {verdictTag} · {l.LatencyMs}ms)";
+            }));
+        }
+
+        private async void SplitApply_Click(object sender, RoutedEventArgs e) => await ApplySplitDnsAsync();
+
+        private async void SplitDisable_Click(object sender, RoutedEventArgs e) => await DisableSplitDnsAsync();
+
+        private async void SplitVerify_Click(object sender, RoutedEventArgs e) => await VerifySplitDnsAsync();
+
+        private void SplitUpstreamMode_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_isInitializing)
+            {
+                return;
+            }
+
+            bool isAuto = SplitModeAutoPool.IsChecked == true;
+            SplitPoolPanel.Visibility = isAuto ? Visibility.Visible : Visibility.Collapsed;
+            SplitSingleProfileCombo.IsEnabled = !isAuto;
+            PersistSplitControlsToSettings(validateCustomDomains: false);
+            ConfigureRelayFromSettings();
+            if (_relayServer.IsRunning)
+            {
+                _ = NetworkDnsService.FlushDnsCacheAsync();
+            }
+        }
+
+        private void SplitSingleProfileCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_isInitializing)
+            {
+                return;
+            }
+
+            PersistSplitControlsToSettings(validateCustomDomains: false);
+            ConfigureRelayFromSettings();
+            if (_relayServer.IsRunning)
+            {
+                _ = NetworkDnsService.FlushDnsCacheAsync();
+            }
+        }
+
+        private void SplitOption_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_isInitializing)
+            {
+                return;
+            }
+
+            PersistSplitControlsToSettings(validateCustomDomains: false);
+            ConfigureRelayFromSettings();
+            UpdateSplitSidebarLabel();
+            UpdateSplitDnsUiState();
+        }
+
+        private void SplitSelectAllServices_Click(object sender, RoutedEventArgs e)
+        {
+            _isInitializing = true;
+            foreach (var svc in _vm.SplitServices)
+            {
+                svc.IsEnabled = true;
+            }
+            _isInitializing = false;
+            PersistSplitControlsToSettings(validateCustomDomains: false);
+            UpdateSplitSidebarLabel();
+            UpdateSplitDnsUiState();
+        }
+
+        private void SplitClearAllServices_Click(object sender, RoutedEventArgs e)
+        {
+            _isInitializing = true;
+            foreach (var svc in _vm.SplitServices)
+            {
+                svc.IsEnabled = false;
+            }
+            _isInitializing = false;
+            PersistSplitControlsToSettings(validateCustomDomains: false);
+            UpdateSplitSidebarLabel();
+            UpdateSplitDnsUiState();
+        }
+
+        private void SplitCustomDomainsBox_LostFocus(object sender, RoutedEventArgs e)
+        {
+            if (_isInitializing)
+            {
+                return;
+            }
+
+            PersistSplitControlsToSettings(validateCustomDomains: true);
+        }
+
+        private void SplitToggleLog_Click(object sender, RoutedEventArgs e)
+        {
+            _isRelayLogExpanded = !_isRelayLogExpanded;
+            SplitRelayLogBox.Visibility = _isRelayLogExpanded ? Visibility.Visible : Visibility.Collapsed;
+            SplitToggleLogButton.Content = _isRelayLogExpanded ? "Скрыть журнал" : "Журнал релея";
+            RefreshSplitRelayLogUi();
+        }
+
+        private void SplitClearRelayCache_Click(object sender, RoutedEventArgs e)
+        {
+            _relayResolver.ClearCache();
+            UpdateSplitDnsUiState();
+            SetStatus("Кэш локального DNS-релея очищен");
         }
 
         // ==================== WINDOW & TRAY LIFECYCLE ====================
@@ -1045,12 +1668,63 @@ namespace QuickDnsSwitcher.Views
             });
         }
 
+        private async Task RequestUserExitAsync()
+        {
+            var inventory = NrptService.GetInventory();
+            if (inventory.OwnedRules.Count > 0)
+            {
+                var answer = MessageBox.Show(
+                    "Split-DNS сейчас активен (трафик выбранных сервисов идёт через локальный релей программы).\n\n" +
+                    "Отключить Split-DNS (удалить правила NRPT) перед выходом?\n\n" +
+                    "• Да — отключить Split-DNS и выйти\n" +
+                    "• Нет — свернуть в трей, чтобы Split-DNS продолжал работать\n" +
+                    "• Отмена — остаться в окне",
+                    "QuickDnsSwitcher — Split-DNS активен",
+                    MessageBoxButton.YesNoCancel,
+                    MessageBoxImage.Question);
+
+                if (answer == MessageBoxResult.Cancel)
+                {
+                    return;
+                }
+
+                if (answer == MessageBoxResult.No)
+                {
+                    Hide();
+                    return;
+                }
+
+                await DisableSplitDnsAsync();
+                if (NrptService.GetInventory().OwnedRules.Count > 0)
+                {
+                    SetStatus("Выход отменён: правила NRPT не были удалены", isError: true);
+                    return;
+                }
+            }
+
+            ExitApplication(skipSplitDnsPrompt: true);
+        }
+
         protected override void OnClosing(CancelEventArgs e)
         {
-            if (!_forceExit && _settings.MinimizeToTray)
+            if (_forceExit)
+            {
+                _trayService.Dispose();
+                base.OnClosing(e);
+                return;
+            }
+
+            if (_settings.MinimizeToTray)
             {
                 e.Cancel = true;
                 Hide();
+                return;
+            }
+
+            if (NrptService.GetInventory().OwnedRules.Count > 0)
+            {
+                e.Cancel = true;
+                _ = Dispatcher.InvokeAsync(RequestUserExitAsync);
                 return;
             }
 
@@ -1062,15 +1736,24 @@ namespace QuickDnsSwitcher.Views
 
         protected override void OnClosed(EventArgs e)
         {
+            _relayServer.Dispose();
+            _relayResolver.Dispose();
             _trayService.Dispose();
             _dnsOperationLock.Dispose();
             base.OnClosed(e);
             Application.Current.Shutdown();
         }
 
-        private void ExitApplication()
+        private void ExitApplication(bool skipSplitDnsPrompt = false)
         {
+            if (!skipSplitDnsPrompt && NrptService.GetInventory().OwnedRules.Count > 0)
+            {
+                _ = Dispatcher.InvokeAsync(RequestUserExitAsync);
+                return;
+            }
+
             _forceExit = true;
+            _relayServer.Stop();
             _trayService.Dispose();
             Close();
             Application.Current.Shutdown();

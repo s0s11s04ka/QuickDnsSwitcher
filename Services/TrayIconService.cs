@@ -29,6 +29,7 @@ namespace QuickDnsSwitcher.Services
 
         public event Action? ShowWindowRequested;
         public event Action<DnsProfile>? ApplyProfileRequested;
+        public event Action? ToggleSplitDnsRequested;
         public event Action? ResetDhcpRequested;
         public event Action? FlushDnsRequested;
         public event Action? ExitRequested;
@@ -63,7 +64,9 @@ namespace QuickDnsSwitcher.Services
         public void RebuildMenu(
             IReadOnlyList<DnsProfile> profiles,
             string activeStatusText,
-            TrayBadgeState badgeState)
+            TrayBadgeState badgeState,
+            bool isSplitDnsActive = false,
+            int splitServiceCount = 0)
         {
             if (_disposed)
             {
@@ -95,6 +98,16 @@ namespace QuickDnsSwitcher.Services
             }
 
             _menu.Items.Add(new ToolStripSeparator());
+
+            string splitLabel = isSplitDnsActive
+                ? $"● Split-DNS: Вкл ({splitServiceCount}) — отключить"
+                : $"Split-DNS: Выкл ({splitServiceCount}) — включить";
+            var splitItem = new ToolStripMenuItem(splitLabel)
+            {
+                Checked = isSplitDnsActive
+            };
+            splitItem.Click += (_, _) => ToggleSplitDnsRequested?.Invoke();
+            _menu.Items.Add(splitItem);
 
             var resetItem = new ToolStripMenuItem("Сбросить (DHCP)");
             resetItem.Click += (_, _) => ResetDhcpRequested?.Invoke();

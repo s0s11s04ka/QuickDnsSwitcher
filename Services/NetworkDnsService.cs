@@ -491,7 +491,7 @@ namespace QuickDnsSwitcher.Services
             return text.Trim();
         }
 
-        private static string CreateTempErrorFilePath()
+        internal static string CreateTempErrorFilePath()
         {
             string dir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -505,13 +505,28 @@ namespace QuickDnsSwitcher.Services
             return value.Replace("'", "''");
         }
 
-        private static async Task<(bool Success, string Error)> RunElevatedPowerShellAsync(string script, string errFile)
+        internal static string BuildEncodedLoaderCommand(string scriptFilePath)
         {
-            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            string escPath = EscapePowerShellSingleQuote(scriptFilePath);
+            string loader = $"& ([scriptblock]::Create((Get-Content -LiteralPath '{escPath}' -Raw -Encoding UTF8)))";
+            return Convert.ToBase64String(Encoding.Unicode.GetBytes(loader));
+        }
+
+        internal static async Task<(bool Success, string Error)> RunElevatedPowerShellAsync(string script, string errFile)
+        {
+            string dir = Path.GetDirectoryName(errFile) ?? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "QuickDnsSwitcher");
+            Directory.CreateDirectory(dir);
+            string scriptFile = Path.Combine(dir, $"qds_ps_{Guid.NewGuid():N}.ps1");
             bool isAdmin = IsRunningAsAdministrator();
 
             try
             {
+                await File.WriteAllTextAsync(scriptFile, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true))
+                    .ConfigureAwait(false);
+                string encoded = BuildEncodedLoaderCommand(scriptFile);
+
                 var psi = new ProcessStartInfo
                 {
                     FileName = "powershell.exe",
@@ -567,6 +582,18 @@ namespace QuickDnsSwitcher.Services
             }
             finally
             {
+                try
+                {
+                    if (File.Exists(scriptFile))
+                    {
+                        File.Delete(scriptFile);
+                    }
+                }
+                catch
+                {
+                    // Ignore temp script cleanup failure.
+                }
+
                 try
                 {
                     if (File.Exists(errFile))

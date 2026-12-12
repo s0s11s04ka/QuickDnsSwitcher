@@ -12,6 +12,19 @@ namespace QuickDnsSwitcher.Data
                 // ==================== SMART DNS ====================
                 new DnsProfile
                 {
+                    Id = "pereval-top",
+                    Name = "Pereval.top DNS",
+                    Description = "Smart DNS (DoH) для ChatGPT, Claude, Gemini, Google AI Studio, Antigravity",
+                    Category = DnsCategory.SmartAi,
+                    PrimaryIpv4 = "153.80.200.170",
+                    DohUrl = "https://free.pereval.top/dns-query",
+                    DotHost = "free.pereval.top",
+                    ResolveHost = "free.pereval.top",
+                    PreferDoH = true,
+                    WebsiteUrl = "https://pereval.top"
+                },
+                new DnsProfile
+                {
                     Id = "malw-link",
                     Name = "Malw.link DNS",
                     Description = "Smart DNS + SNI Proxy для ChatGPT, Claude, Gemini, Copilot, JetBrains, Notion",
@@ -64,8 +77,8 @@ namespace QuickDnsSwitcher.Data
                     Name = "MagicDNS",
                     Description = "Smart DNS (DoH) для ChatGPT, Gemini, Google AI Studio, Claude",
                     Category = DnsCategory.SmartAi,
-                    PrimaryIpv4 = "109.120.187.249",
-                    SecondaryIpv4 = "217.144.190.216",
+                    PrimaryIpv4 = "217.144.190.216",
+                    SecondaryIpv4 = "109.120.187.249",
                     DohUrl = "https://dns.magicdns.ru/dns-query",
                     DotHost = "dns.magicdns.ru",
                     ResolveHost = "dns.magicdns.ru",

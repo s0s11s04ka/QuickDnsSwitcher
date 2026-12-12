@@ -6,31 +6,28 @@
 ![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-2b2b2b?style=flat-square)
 ![DotNet](https://img.shields.io/badge/.NET-8.0%20WPF-2b2b2b?style=flat-square)
 
-Минималистичная утилита для Windows 10/11 (.NET 8 WPF) для быстрого переключения системного DNS и **Smart DNS** (для доступа к зарубежным ИИ-сервисам и обхода геоблокировок) в один клик или из системного трея.
+Минималистичная утилита для Windows 10/11 (.NET 8 WPF) для быстрого переключения DNS **как для всего интернета**, так и **точечно для отдельных сервисов** (Split-DNS через Windows NRPT + встроенный локальный DoH-релей).
 
 ## Основные возможности
 
-- **Переключение в 1 клик** (или двойным кликом по строке) для выбранного сетевого адаптера с защитой от параллельных операций.
-- **Нативный DoH в Windows 11** — автоматическая настройка `netsh dns` и пер-интерфейсных параметров `DohInterfaceSettings` с поддержкой строгого режима без отката на UDP/53 (`udpfallback=no`) и индикацией потенциальной утечки через IPv6 DNS.
-- **Проверка задержки и ответа** — встроенный RFC 1035 UDP + HTTP/2 DoH клиент с сортировкой по пингу и предупреждением при ответе `0.0.0.0`.
-- **Обновление IP Smart DNS** — резолв свежих публичных IP-адресов через DoH (`cloudflare-dns.com` / `dns.google`) и возможность сброса к заводским (ПКМ по кнопке `Обновить IP`).
-- **Системный трей и Single-Instance** — быстрое переключение профилей, сброс на DHCP, очистка кэша DNS; нельзя открыть вторую копию приложения (повторный запуск активирует уже открытое окно, включая окно с правами администратора).
-- **Безопасное автообновление с GitHub** — фоновая проверка релизов после запуска с ненавязчивой кнопкой «Обновить до v...», строгой fail-closed проверкой `SHA256SUMS.txt` и заменой `.exe` через изолированный staging-каталог в `%LOCALAPPDATA%` с автоматическим откатом при ошибке.
-- **Удобный UX** — раздельные кликабельные плашки Primary/Secondary IPv4, контекстное меню строки (клонирование пресета, копирование, сайт провайдера), горячие клавиши (`Ctrl+F`, `Esc`, `F5`), свои профили и атомарный импорт/экспорт JSON.
+- **Весь интернет (Global DNS + Windows 11 DoH)** — переключение DNS выбранного сетевого адаптера в 1 клик (или из системного трея), нативная настройка DNS-over-HTTPS (`DohInterfaceSettings`) со строгим режимом без отката на UDP/53 (`udpfallback=no`) и предупреждением при возможной утечке через IPv6 DNS.
+- **Отдельные сервисы (Split-DNS через Windows NRPT + локальный DoH-релей)** — выборочная маршрутизация только нужных сервисов (**ChatGPT / OpenAI**, **Claude**, **Gemini / Google AI**, **GitHub Copilot**, **Microsoft Copilot**, **Grok**, **Perplexity AI**, **Cursor / Windsurf**, **Notion**, **JetBrains**, **Spotify** и свои домены) через встроенный релей `127.0.0.63:53` с **Авто-пулом** (`MagicDNS`, `Pereval.top`, `Malw.link` и др.), bootstrap-IP, проверкой TCP:443, подавлением AAAA/HTTPS и живым журналом. Остальной трафик при этом продолжает идти через ваш обычный DNS.
+- **Проверка задержки и глубокая диагностика** — встроенный RFC 1035 UDP + HTTP/2 DoH клиент с сортировкой по пингу, проверка доступности ИИ-сервисов по системному DNS / TLS / HTTP с детектом заглушек (`0.0.0.0`, `8.6.112.0`, `8.47.69.0`) и `Google /sorry/index`.
+- **Обновление IP Smart DNS** — резолв свежих публичных IP-адресов через DoH и сброс к заводским (ПКМ по кнопке `Обновить IP`).
+- **Системный трей и Single-Instance** — быстрое переключение профилей, Split-DNS и сброс на DHCP из трея; защита от запуска второй копии (включая работу с правами администратора).
+- **Безопасное автообновление с GitHub** — фоновая проверка релизов с проверкой SHA-256 через `SHA256SUMS.txt` и заменой `.exe` с откатом при ошибке.
 
 ---
 
 ## Скачать или собрать
 
 ### Готовый `.exe` (Releases)
-На странице [Latest Release](https://github.com/s0s11s04ka/QuickDnsSwitcher/releases/latest) доступны два варианта:
-- **`QuickDnsSwitcher.exe`** (~68 МБ) — автономная portable-сборка для Windows 10/11 x64 (не требует установки .NET).
-- **`QuickDnsSwitcher-lite.exe`** (~1–2 МБ) — облегчённая сборка (требуется установленный .NET 8 Desktop Runtime x64).
+На странице [Latest Release](https://github.com/s0s11s04ka/QuickDnsSwitcher/releases/latest) выложен единый автономный файл:
+- **`QuickDnsSwitcher.exe`** (~70 МБ) — portable-сборка для Windows 10/11 x64 (.NET 8 уже встроен, ничего устанавливать не нужно).
 
-### Сборка и тесты из исходников
+### Сборка из исходников
 ```powershell
-dotnet build QuickDnsSwitcher.sln -c Release
-dotnet test QuickDnsSwitcher.sln -c Release
+dotnet build QuickDnsSwitcher.csproj -c Release
 ```
 
 Сборка единого portable `.exe`:
@@ -42,11 +39,10 @@ dotnet publish QuickDnsSwitcher.csproj -c Release -r win-x64 --self-contained tr
   -p:DebugType=none `
   -p:DebugSymbols=false `
   -p:Deterministic=true `
-  -p:ContinuousIntegrationBuild=true `
   -o publish
 ```
 
-Самопроверка сетевых резолверов без изменения настроек системы:
+Самопроверка сетевых резолверов и локального релея без изменения настроек системы:
 ```powershell
 .\publish\QuickDnsSwitcher.exe --self-test
 ```
@@ -59,10 +55,11 @@ dotnet publish QuickDnsSwitcher.csproj -c Release -r win-x64 --self-contained tr
 
 | Провайдер | IPv4 (Осн. / Рез.) | DoH URL | DoT Host |
 |---|---|---|---|
+| **Pereval.top DNS** | `153.80.200.170` | `https://free.pereval.top/dns-query` | `free.pereval.top` |
 | **Malw.link DNS** | `179.254.166.171` / `164.5.224.81` | `https://dns.malw.link/dns-query` | `dns.malw.link` |
 | **Comss.one DNS** | `45.8.146.108` / `45.8.146.110` | `https://dns.comss.one/dns-query` | `dns.comss.one` |
 | **Comss.one (Резерв)** | `212.109.221.20` / `91.107.124.176` | `https://dns.comss.one/dns-query` | `dns.comss.one` |
-| **MagicDNS** | `109.120.187.249` / `217.144.190.216` | `https://dns.magicdns.ru/dns-query` | `dns.magicdns.ru` |
+| **MagicDNS** | `217.144.190.216` / `109.120.187.249` | `https://dns.magicdns.ru/dns-query` | `dns.magicdns.ru` |
 | **GeoHide DNS** | `5.175.161.3` / `37.221.93.141` | `https://dns.geohide.ru/dns-query` | `dns.geohide.ru` |
 | **Xbox DNS** | `111.88.96.54` / `111.88.96.56` | `https://xbox-dns.ru/dns-query` | `xbox-dns.ru` |
 | **AstraCat DNS** | `135.106.217.200` / `77.239.113.0` | `https://dns.astracat.ru/dns-query` | `dns.astracat.ru` |
@@ -99,9 +96,9 @@ dotnet publish QuickDnsSwitcher.csproj -c Release -r win-x64 --self-contained tr
 - `F5` — обновить список сетевых адаптеров
 
 ## Примечания
-- Изменение DNS сетевых адаптеров и параметров DoH требует прав администратора (приложение запросит UAC при применении либо может быть перезапущено кнопкой **«Админ»**).
-- На Windows 10 нативный системный DoH не поддерживается, поэтому опция `DoH (Windows 11)` автоматически отключается.
-- При использовании сторонних Smart DNS провайдеров учитывайте, что DNS-запросы (и трафик проксируемых доменов) проходят через их инфраструктуру.
+- Изменение DNS сетевых адаптеров, DoH и правил NRPT требует прав администратора (приложение запросит UAC при применении либо может быть перезапущено кнопкой **«Админ»**).
+- Для работы Split-DNS в браузерах (Chrome / Edge / Vivaldi / Brave / Firefox) отключите в настройках браузера встроенный **«Безопасный DNS (DoH)»**, чтобы запросы шли через системный резолвер Windows.
+- На Windows 10 нативный системный DoH адаптера не поддерживается, поэтому опция `DoH (Windows 11)` автоматически отключается (локальный DoH-релей Split-DNS работает и на Windows 10, и на Windows 11).
 
 ## Лицензия
 [MIT](LICENSE)

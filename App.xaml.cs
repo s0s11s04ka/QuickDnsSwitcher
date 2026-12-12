@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -55,7 +56,10 @@ namespace QuickDnsSwitcher
 
             if (e.Args.Any(a => string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase)))
             {
-                AttachConsole(-1);
+                if (!Console.IsOutputRedirected)
+                {
+                    AttachConsole(-1);
+                }
                 int code = await RunSelfTestAsync();
                 Shutdown(code);
                 return;
@@ -195,6 +199,11 @@ namespace QuickDnsSwitcher
 
             var checks = new List<(string Label, Task<DnsQueryResult> Task)>();
 
+            if (byId.TryGetValue("pereval-top", out var pereval))
+            {
+                checks.Add(($"{pereval.Name} DoH (chatgpt)", DnsWireClient.QueryDohAsync(pereval.DohUrl, "chatgpt.com")));
+                checks.Add(($"{pereval.Name} DoH (gemini)", DnsWireClient.QueryDohAsync(pereval.DohUrl, "gemini.google.com")));
+            }
             if (byId.TryGetValue("cloudflare", out var cf))
             {
                 checks.Add(($"{cf.Name} UDP ({cf.PrimaryIpv4})", QueryUdpWithRetryAsync(cf.PrimaryIpv4, "example.com")));
@@ -232,6 +241,45 @@ namespace QuickDnsSwitcher
             Console.WriteLine(update != null
                 ? $"Update available: {update.TagName} ({update.ExeDownloadUrl})"
                 : "Update check: up to date");
+
+            // Verify Split-DNS local relay + bootstrap-IP DoH + SmartRelayResolver end-to-end.
+            using var relayResolver = new SmartRelayResolver();
+            var pool = new[] { "pereval-top", "magic-dns", "malw-link" }
+                .Where(byId.ContainsKey)
+                .Select(id => byId[id])
+                .ToList();
+            relayResolver.Configure(
+                SplitUpstreamMode.AutoPool,
+                pool,
+                null,
+                suppressIpv6AndHttps: true,
+                verifyTcp443Liveness: true,
+                preferSubstitutedOverPassthrough: true);
+
+            using var relayServer = new LocalDnsRelayServer();
+            if (relayServer.Start(relayResolver))
+            {
+                Console.WriteLine($"Split-DNS Relay bind PASS: {relayServer.ListenIp}:{relayServer.ListenPort}");
+                var relayBindIp = IPAddress.Parse(relayServer.ListenIp!);
+                foreach (var target in new[] { "chatgpt.com", "claude.ai" })
+                {
+                    byte[] rawQ = DnsWireClient.BuildQueryPacket(target, (ushort)Random.Shared.Next(1, 65535), 1);
+                    var (udpOk, rawResp, ms, udpErr) = await DnsWireClient.SendRawUdpAsync(relayBindIp, rawQ, 4500);
+                    var resolved = udpOk && rawResp != null ? DnsWireClient.ParseIpv4Addresses(rawResp) : new List<IPAddress>();
+                    bool pass = udpOk && resolved.Count > 0;
+                    if (!pass)
+                    {
+                        allOk = false;
+                    }
+                    Console.WriteLine($"  {(pass ? "PASS" : "FAIL")} Relay ({target,-12}) {ms,4}ms -> {(resolved.Count > 0 ? string.Join(", ", resolved) : (udpErr ?? "no data"))}");
+                }
+                relayServer.Stop();
+            }
+            else
+            {
+                Console.WriteLine($"FAIL Split-DNS Relay bind: {relayServer.LastError}");
+                allOk = false;
+            }
 
             return allOk ? 0 : 1;
         }

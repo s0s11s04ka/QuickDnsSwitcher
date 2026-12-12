@@ -12,6 +12,7 @@ namespace QuickDnsSwitcher.Models
     {
         public List<string> FavoriteIds { get; set; } = new List<string>
         {
+            "pereval-top",
             "malw-link",
             "comss-one",
             "magic-dns",
@@ -30,5 +31,6 @@ namespace QuickDnsSwitcher.Models
         public bool AutoStartWithWindows { get; set; } = false;
         public bool ShowVirtualAdapters { get; set; } = false;
         public string? LastSelectedAdapter { get; set; }
+        public SplitDnsSettings SplitDns { get; set; } = new SplitDnsSettings();
     }
 }

@@ -227,6 +227,13 @@
                         <RadioButton x:Name="CatCustom" Style="{StaticResource SidebarRadioStyle}" Checked="Category_Changed">
                             <TextBlock x:Name="CatCustomText" Text="Мои профили"/>
                         </RadioButton>
+                        <Separator Background="#252525" Margin="2,6,2,6"/>
+                        <RadioButton x:Name="CatSplitDns" Style="{StaticResource SidebarRadioStyle}" Checked="Category_Changed">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="SplitSidebarDot" Width="6" Height="6" Fill="#525252" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="CatSplitDnsText" Text="Сервисы"/>
+                            </StackPanel>
+                        </RadioButton>
                     </StackPanel>
 
                     <StackPanel DockPanel.Dock="Bottom">
@@ -294,7 +301,8 @@
             </Border>
 
             <!-- PROFILES LIST -->
-            <ScrollViewer Grid.Column="1"
+            <ScrollViewer x:Name="ProfilesScrollViewer"
+                          Grid.Column="1"
                           VerticalScrollBarVisibility="Auto"
                           Padding="14,12">
                 <StackPanel>
@@ -306,6 +314,7 @@
                                     <Border.ContextMenu>
                                         <ContextMenu Opened="RowContextMenu_Opened">
                                             <MenuItem Header="Применить" Click="CtxApply_Click"/>
+                                            <MenuItem Header="Использовать для Split-DNS" Click="CtxUseForSplitDns_Click"/>
                                             <MenuItem Header="Тестировать задержку" Click="CtxTest_Click"/>
                                             <Separator Background="#2E2E2E"/>
                                             <MenuItem x:Name="CtxCopyPrimary" Header="Копировать основной IPv4" Click="CtxCopyPrimary_Click"/>
@@ -494,6 +503,312 @@
                                HorizontalAlignment="Center"
                                Margin="0,36,0,0"
                                Visibility="Collapsed"/>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- SPLIT-DNS SERVICES VIEW -->
+            <ScrollViewer x:Name="SplitDnsScrollViewer"
+                          Grid.Column="1"
+                          Visibility="Collapsed"
+                          VerticalScrollBarVisibility="Auto"
+                          Padding="14,12">
+                <StackPanel>
+                    <!-- 1. Control Header Card -->
+                    <Border Background="#161616" BorderBrush="#262626" BorderThickness="1" CornerRadius="6" Padding="14,12" Margin="0,0,0,8">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                        <Ellipse x:Name="SplitPanelDot" Width="7" Height="7" Fill="#666666" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Отдельные сервисы (Split-DNS)" FontSize="14" FontWeight="SemiBold" Foreground="#EFEFEF" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="SplitPanelStatusText"
+                                               Text="Выключен · обычный DNS адаптера"
+                                               FontSize="11.5"
+                                               FontFamily="Consolas"
+                                               Foreground="#9A9A9A"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="SplitApplyButton"
+                                            Content="Включить"
+                                            Style="{StaticResource PrimaryButtonStyle}"
+                                            Click="SplitApply_Click"
+                                            Margin="0,0,6,0"
+                                            MinWidth="92"/>
+                                    <Button x:Name="SplitDisableButton"
+                                            Content="Выключить"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Click="SplitDisable_Click"
+                                            Margin="0,0,6,0"/>
+                                    <Button x:Name="SplitVerifyButton"
+                                            Content="Проверить"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            ToolTip="Проверить локальный релей, системный DNS (NRPT), TLS и HTTP для включённых сервисов"
+                                            Click="SplitVerify_Click"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <TextBlock Text="Остальной интернет работает через обычный DNS адаптера. В браузере отключите встроенный DoH («Безопасный DNS»), чтобы работали правила NRPT."
+                                       FontSize="11"
+                                       Foreground="#7D7D7D"
+                                       TextWrapping="Wrap"
+                                       Margin="0,8,0,0"/>
+
+                            <TextBlock x:Name="SplitConflictText"
+                                       Visibility="Collapsed"
+                                       FontSize="11"
+                                       Foreground="#F59E0B"
+                                       TextWrapping="Wrap"
+                                       Margin="0,5,0,0"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 2. Upstream Source Card -->
+                    <Border Background="#161616" BorderBrush="#262626" BorderThickness="1" CornerRadius="6" Padding="14,11" Margin="0,0,0,8">
+                        <StackPanel>
+                            <TextBlock Text="Источник DNS для релея" FontSize="12.5" FontWeight="SemiBold" Foreground="#DCDCDC" Margin="0,0,0,8"/>
+
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,8">
+                                <RadioButton x:Name="SplitModeAutoPool"
+                                             Content="Авто-пул (failover + отбор живых)"
+                                             Foreground="#D4D4D4"
+                                             FontSize="12"
+                                             GroupName="SplitUpstreamMode"
+                                             IsChecked="True"
+                                             Margin="0,0,18,4"
+                                             VerticalContentAlignment="Center"
+                                             Checked="SplitUpstreamMode_Changed"/>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
+                                    <RadioButton x:Name="SplitModeSingle"
+                                                 Content="Один профиль:"
+                                                 Foreground="#D4D4D4"
+                                                 FontSize="12"
+                                                 GroupName="SplitUpstreamMode"
+                                                 Margin="0,0,8,0"
+                                                 VerticalContentAlignment="Center"
+                                                 Checked="SplitUpstreamMode_Changed"/>
+                                    <ComboBox x:Name="SplitSingleProfileCombo"
+                                              Width="230"
+                                              Style="{StaticResource DarkComboBoxStyle}"
+                                              DisplayMemberPath="Name"
+                                              SelectionChanged="SplitSingleProfileCombo_SelectionChanged"/>
+                                </StackPanel>
+                            </WrapPanel>
+
+                            <Border x:Name="SplitPoolPanel"
+                                    Background="#121212"
+                                    BorderBrush="#242424"
+                                    BorderThickness="1"
+                                    CornerRadius="5"
+                                    Padding="10,7"
+                                    Margin="0,0,0,8">
+                                <ItemsControl x:Name="SplitPoolProvidersControl">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <WrapPanel Orientation="Horizontal"/>
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="{x:Type models:PoolProviderItem}">
+                                            <CheckBox IsChecked="{Binding IsInPool}"
+                                                      Style="{StaticResource DarkCheckBoxStyle}"
+                                                      Margin="0,2,14,2"
+                                                      Checked="SplitOption_Changed"
+                                                      Unchecked="SplitOption_Changed">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="{Binding Name}" Foreground="#DCDCDC"/>
+                                                    <TextBlock Text="{Binding HealthText}"
+                                                               Visibility="{Binding HasHealthText, Converter={StaticResource BoolToVis}}"
+                                                               FontFamily="Consolas"
+                                                               FontSize="11"
+                                                               Foreground="#7D7D7D"
+                                                               Margin="5,0,0,0"
+                                                               VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </CheckBox>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Border>
+
+                            <WrapPanel Orientation="Horizontal">
+                                <CheckBox x:Name="SplitSuppressIpv6Check"
+                                          Content="Блокировать AAAA/HTTPS (защита от утечки IPv6)"
+                                          Style="{StaticResource DarkCheckBoxStyle}"
+                                          Margin="0,0,18,2"
+                                          Checked="SplitOption_Changed"
+                                          Unchecked="SplitOption_Changed"/>
+                                <CheckBox x:Name="SplitVerifyLivenessCheck"
+                                          Content="Отбор подменённых IP + проверка TCP:443"
+                                          Style="{StaticResource DarkCheckBoxStyle}"
+                                          Margin="0,0,0,2"
+                                          Checked="SplitOption_Changed"
+                                          Unchecked="SplitOption_Changed"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 3. Services Grid Card -->
+                    <Border Background="#161616" BorderBrush="#262626" BorderThickness="1" CornerRadius="6" Padding="14,11" Margin="0,0,0,8">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Сервисы" FontSize="12.5" FontWeight="SemiBold" Foreground="#DCDCDC" VerticalAlignment="Center"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                    <Button Content="Все"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            FontSize="11"
+                                            Padding="8,3"
+                                            Margin="0,0,5,0"
+                                            Click="SplitSelectAllServices_Click"/>
+                                    <Button Content="Снять все"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            FontSize="11"
+                                            Padding="8,3"
+                                            Click="SplitClearAllServices_Click"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <ItemsControl x:Name="SplitServicesControl">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <UniformGrid Columns="2"/>
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type models:ServiceGroupItem}">
+                                        <Border Background="#1B1B1B" BorderBrush="#262626" BorderThickness="1" CornerRadius="5" Padding="10,7" Margin="0,0,6,6">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+
+                                                <CheckBox Grid.Column="0"
+                                                          IsChecked="{Binding IsEnabled}"
+                                                          Style="{StaticResource DarkCheckBoxStyle}"
+                                                          VerticalAlignment="Center"
+                                                          Margin="0,0,8,0"
+                                                          Checked="SplitOption_Changed"
+                                                          Unchecked="SplitOption_Changed"/>
+
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold" Foreground="#EAEAEA"/>
+                                                        <TextBlock Text=" · сторонний NRPT"
+                                                                   Visibility="{Binding HasForeignConflict, Converter={StaticResource BoolToVis}}"
+                                                                   ToolTip="{Binding ForeignConflictNote}"
+                                                                   FontSize="10.5"
+                                                                   Foreground="#F59E0B"
+                                                                   VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding DomainsPreview}"
+                                                               ToolTip="{Binding Description}"
+                                                               FontSize="11"
+                                                               Foreground="#737373"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                </StackPanel>
+
+                                                <TextBlock Grid.Column="2"
+                                                           Text="{Binding DiagStatusText}"
+                                                           ToolTip="{Binding DiagTooltip}"
+                                                           FontSize="11"
+                                                           FontFamily="Consolas"
+                                                           VerticalAlignment="Center"
+                                                           TextAlignment="Right">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Foreground" Value="#666666"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding DiagState}" Value="{x:Static models:DnsTestState.Good}">
+                                                                    <Setter Property="Foreground" Value="#4ADE80"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding DiagState}" Value="{x:Static models:DnsTestState.Medium}">
+                                                                    <Setter Property="Foreground" Value="#D4D4D4"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding DiagState}" Value="{x:Static models:DnsTestState.Warning}">
+                                                                    <Setter Property="Foreground" Value="#F59E0B"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding DiagState}" Value="{x:Static models:DnsTestState.Error}">
+                                                                    <Setter Property="Foreground" Value="#F87171"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 4. Custom Domains & Relay Log Card -->
+                    <Border Background="#161616" BorderBrush="#262626" BorderThickness="1" CornerRadius="6" Padding="14,11">
+                        <StackPanel>
+                            <TextBlock Text="Свои домены (по одному на строку)" FontSize="12" FontWeight="SemiBold" Foreground="#DCDCDC" Margin="0,0,0,6"/>
+                            <TextBox x:Name="SplitCustomDomainsBox"
+                                     Style="{StaticResource DarkTextBoxStyle}"
+                                     AcceptsReturn="True"
+                                     Height="68"
+                                     VerticalScrollBarVisibility="Auto"
+                                     FontFamily="Consolas"
+                                     FontSize="11.5"
+                                     Tag="Свои домены, по одному на строку (например: example.com)"
+                                     LostFocus="SplitCustomDomainsBox_LostFocus"
+                                     Margin="0,0,0,8"/>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="SplitToggleLogButton"
+                                        Grid.Column="0"
+                                        Content="Журнал релея"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        FontSize="11"
+                                        Padding="9,4"
+                                        Margin="0,0,6,0"
+                                        Click="SplitToggleLog_Click"/>
+                                <Button Grid.Column="1"
+                                        Content="Очистить кэш"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        FontSize="11"
+                                        Padding="9,4"
+                                        Click="SplitClearRelayCache_Click"/>
+                            </Grid>
+
+                            <TextBox x:Name="SplitRelayLogBox"
+                                     Visibility="Collapsed"
+                                     IsReadOnly="True"
+                                     TextWrapping="NoWrap"
+                                     MaxHeight="130"
+                                     HorizontalScrollBarVisibility="Auto"
+                                     VerticalScrollBarVisibility="Auto"
+                                     Background="#0E0E0E"
+                                     Foreground="#BDBDBD"
+                                     BorderBrush="#242424"
+                                     BorderThickness="1"
+                                     FontFamily="Consolas"
+                                     FontSize="11"
+                                     Padding="8,6"
+                                     Margin="0,8,0,0"/>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </ScrollViewer>
         </Grid>

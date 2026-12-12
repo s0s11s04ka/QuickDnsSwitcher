@@ -23,6 +23,8 @@ namespace QuickDnsSwitcher.ViewModels
         public AppSettings Settings { get; }
         public List<DnsProfile> AllProfiles { get; } = new List<DnsProfile>();
         public ObservableCollection<DnsProfile> FilteredProfiles { get; } = new ObservableCollection<DnsProfile>();
+        public ObservableCollection<ServiceGroupItem> SplitServices { get; } = new ObservableCollection<ServiceGroupItem>();
+        public ObservableCollection<PoolProviderItem> SplitPoolProviders { get; } = new ObservableCollection<PoolProviderItem>();
 
         public ProfileFilterCategory ActiveCategory { get; set; } = ProfileFilterCategory.All;
         public string SearchQuery { get; set; } = string.Empty;
@@ -32,6 +34,7 @@ namespace QuickDnsSwitcher.ViewModels
         {
             Settings = ProfileStorageService.Load();
             LoadProfiles();
+            LoadSplitDnsState();
         }
 
         public void LoadProfiles()
@@ -120,6 +123,7 @@ namespace QuickDnsSwitcher.ViewModels
         public void AddCustomProfile(DnsProfile profile)
         {
             AllProfiles.Add(profile);
+            SyncSplitPoolProviders();
             SaveSettings();
         }
 
@@ -130,12 +134,14 @@ namespace QuickDnsSwitcher.ViewModels
             {
                 AllProfiles[idx] = updated;
             }
+            SyncSplitPoolProviders();
             SaveSettings();
         }
 
         public void DeleteCustomProfile(DnsProfile profile)
         {
             AllProfiles.Remove(profile);
+            SyncSplitPoolProviders();
             SaveSettings();
         }
 
@@ -150,6 +156,7 @@ namespace QuickDnsSwitcher.ViewModels
                 AllProfiles.Add(p);
             }
 
+            SyncSplitPoolProviders();
             SaveSettings();
             return imported.Count;
         }
@@ -174,8 +181,147 @@ namespace QuickDnsSwitcher.ViewModels
                 }
             }
 
+            SyncSplitPoolProviders();
             SaveSettings();
             return count;
+        }
+
+        public void LoadSplitDnsState()
+        {
+            Settings.SplitDns ??= new SplitDnsSettings();
+
+            SplitServices.Clear();
+            var enabledSet = new HashSet<string>(Settings.SplitDns.EnabledServiceIds ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+            foreach (var svc in ServiceCatalog.GetDefaultServices())
+            {
+                SplitServices.Add(new ServiceGroupItem(svc, enabledSet.Contains(svc.Id)));
+            }
+
+            SyncSplitPoolProviders();
+        }
+
+        public void SyncSplitPoolProviders()
+        {
+            Settings.SplitDns ??= new SplitDnsSettings();
+            var selectedIds = new HashSet<string>(Settings.SplitDns.PoolProfileIds ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+            var existingHealth = SplitPoolProviders.ToDictionary(p => p.Id, p => p.HealthText, StringComparer.OrdinalIgnoreCase);
+
+            var candidates = AllProfiles
+                .Where(p => p.Category == DnsCategory.SmartAi || p.IsCustom)
+                .ToList();
+
+            SplitPoolProviders.Clear();
+            foreach (var p in candidates)
+            {
+                var item = new PoolProviderItem(p, selectedIds.Contains(p.Id));
+                if (existingHealth.TryGetValue(p.Id, out var health))
+                {
+                    item.HealthText = health;
+                }
+                SplitPoolProviders.Add(item);
+            }
+        }
+
+        public List<DnsProfile> GetAllSplitUpstreamCandidates()
+        {
+            return AllProfiles
+                .Where(p => p.Category == DnsCategory.SmartAi || p.IsCustom)
+                .ToList();
+        }
+
+        public List<DnsProfile> GetActiveSplitPoolProfiles()
+        {
+            return SplitPoolProviders
+                .Where(item => item.IsInPool)
+                .Select(item => item.Profile)
+                .ToList();
+        }
+
+        public DnsProfile? GetSelectedSingleSplitProfile()
+        {
+            string? id = Settings.SplitDns?.SingleProfileId;
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                return null;
+            }
+
+            return AllProfiles.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static (List<string> ValidDomains, List<string> InvalidLines) ParseCustomDomains(string? rawText)
+        {
+            var valid = new List<string>();
+            var invalid = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (string.IsNullOrWhiteSpace(rawText))
+            {
+                return (valid, invalid);
+            }
+
+            string[] lines = rawText.Split(new[] { "\r\n", "\n", ",", ";" }, StringSplitOptions.None);
+            foreach (string rawLine in lines)
+            {
+                string trimmed = rawLine.Trim();
+                if (string.IsNullOrEmpty(trimmed) ||
+                    trimmed.StartsWith("#", StringComparison.Ordinal) ||
+                    trimmed.StartsWith("//", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                string? normalized = NrptService.NormalizeCustomDomain(trimmed);
+                if (normalized != null)
+                {
+                    if (seen.Add(normalized))
+                    {
+                        valid.Add(normalized);
+                    }
+                }
+                else
+                {
+                    invalid.Add(trimmed);
+                }
+            }
+
+            return (valid, invalid);
+        }
+
+        public List<string> CollectRequestedSplitNamespaces()
+        {
+            var result = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var svc in SplitServices.Where(s => s.IsEnabled))
+            {
+                foreach (string ns in svc.Domains)
+                {
+                    string norm = NrptService.NormalizeNamespace(ns);
+                    if (!string.IsNullOrEmpty(norm) && seen.Add(norm))
+                    {
+                        result.Add(norm);
+                    }
+                }
+            }
+
+            foreach (string customDomain in Settings.SplitDns.CustomDomains ?? Enumerable.Empty<string>())
+            {
+                string? normDomain = NrptService.NormalizeCustomDomain(customDomain);
+                if (normDomain == null)
+                {
+                    continue;
+                }
+
+                foreach (string ns in NrptService.ExpandDomainToNamespaces(normDomain))
+                {
+                    if (seen.Add(ns))
+                    {
+                        result.Add(ns);
+                    }
+                }
+            }
+
+            return result;
         }
 
         public (int All, int Favorites, int SmartAi, int Public, int Privacy, int Custom) GetCategoryCounts()

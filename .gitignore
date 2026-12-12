@@ -4,6 +4,9 @@ obj/
 publish/
 publish-lite/
 
+# Local test suite (kept locally, excluded from GitHub repo)
+QuickDnsSwitcher.Tests/
+
 # Visual Studio / Rider / IDE
 .vs/
 .idea/
@@ -12,6 +15,9 @@ publish-lite/
 *.userosscache
 *.sln.docstates
 
-# Debug symbols & logs
+# Temp, backups & debug symbols
 *.pdb
 *.log
+*.tmp
+*.bak
+*.orig
