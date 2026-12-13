@@ -76,10 +76,10 @@ jobs:
           - **QuickDnsSwitcher.exe** (~70 MB) — автономная portable-сборка для Windows 10/11 x64 (.NET 8 уже встроен, ничего устанавливать не нужно).
 
           ### Что нового в $($env:GITHUB_REF_NAME)
-          - **Полная совместимость с Antigravity Bypass (совместная работа Gemini и Antigravity)** — больше не нужно отключать один инструмент ради другого:
-            - Браузерный `Gemini / AI Studio (веб)` полностью отделён от служебных доменов Antigravity (`Gemini API / Cloud Code`).
-            - Новая опция **«Забирать веб-домены у сторонних NRPT (с откатом)»** безопасно перехватывает веб-правила `gemini.google.com` и `aistudio.google.com` на выбранный в `QuickDnsSwitcher` DNS (например, `MagicDNS`) и автоматически восстанавливает их при отключении или снятии галочки, **не затрагивая служебные правила Antigravity**.
-          - **Точечный Split-DNS + Авто-пул релея** — одновременная работа глобального DNS (`DoH`) и выборочной маршрутизации отдельных сервисов через `127.0.0.63:53` с проверкой TCP:443 и детектом `Google /sorry/index`.
+          - **Единый центр управления: Split-DNS + Zapret (DPI) + Telegram Proxy** — главный акцент на выборочном обходе и разделении трафика без лишних фоновых программ.
+          - **Полная интеграция `Flowseal/zapret-discord-youtube` v2.0.0 (`winws2.exe`)** — скачивание и обновление пакета с GitHub (с проверкой SHA-256) или подключение существующей папки, все стратегии, фоновый режим и служба Windows (`zapret` / `WinDivert`), Game Filter, IPSet Filter, YouTube WS, Active Fakes, обновление `ipset`/`hosts`, редактор списков, диагностика и автоподбор стратегий с детальной расшифровкой по каждому узлу.
+          - **Встроенный нативный C# Telegram Proxy (`MTProto → WebSocket`)** — быстрая замена `tgwsproxy` без Python и сторонних окон: пул WS-соединений (`kws*.web.telegram.org`), TLS SNI Fronting, CF/TCP fallback, подключение в Telegram Desktop в 1 клик (`tg://proxy?...`) и пресет `Telegram (веб и t.me)` в Split-DNS.
+          - **Улучшенный UI и трей** — исправлено отображение выпадающих списков (`DarkComboBoxStyle`), добавлено управление Zapret и Telegram Proxy прямо из системного трея.
 
           ### Контрольная сумма (SHA256)
           ``````

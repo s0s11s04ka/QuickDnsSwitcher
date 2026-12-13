@@ -32,5 +32,7 @@ namespace QuickDnsSwitcher.Models
         public bool ShowVirtualAdapters { get; set; } = false;
         public string? LastSelectedAdapter { get; set; }
         public SplitDnsSettings SplitDns { get; set; } = new SplitDnsSettings();
+        public ZapretSettings Zapret { get; set; } = new ZapretSettings();
+        public TelegramProxySettings TelegramProxy { get; set; } = new TelegramProxySettings();
     }
 }

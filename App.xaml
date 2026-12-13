@@ -64,7 +64,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ComboBox">
-                        <Grid>
+                        <Grid x:Name="RootGrid">
                             <ToggleButton x:Name="ToggleButton"
                                           IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
                                           Focusable="False"
@@ -100,6 +100,10 @@
                                               IsHitTestVisible="False"
                                               Content="{TemplateBinding SelectionBoxItem}"
                                               ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
+                                              ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"
+                                              TextElement.Foreground="{TemplateBinding Foreground}"
+                                              ClipToBounds="True"
                                               Margin="10,5,26,5"
                                               VerticalAlignment="Center"
                                               HorizontalAlignment="Left"/>
@@ -115,13 +119,19 @@
                                         Background="#1B1B1B"
                                         BorderBrush="#333333"
                                         BorderThickness="1"
-                                        CornerRadius="5">
-                                    <ScrollViewer Margin="4" SnapsToDevicePixels="True">
+                                        CornerRadius="5"
+                                        TextElement.Foreground="#EAEAEA">
+                                    <ScrollViewer Margin="4" VerticalScrollBarVisibility="Auto" SnapsToDevicePixels="True">
                                         <StackPanel IsItemsHost="True"/>
                                     </ScrollViewer>
                                 </Border>
                             </Popup>
                         </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="RootGrid" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>

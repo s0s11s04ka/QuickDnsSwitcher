@@ -231,6 +231,28 @@ namespace QuickDnsSwitcher.Data
                         ".scdn.co",
                         ".spotifycdn.com"
                     }
+                },
+                new ServiceGroup
+                {
+                    Id = "telegram-web",
+                    Name = "Telegram (веб и t.me)",
+                    Description = "Ссылки t.me, web.telegram.org, telegra.ph и загрузка Telegram Desktop",
+                    ProbeDomain = "telegram.org",
+                    Domains = new List<string>
+                    {
+                        "telegram.org",
+                        ".telegram.org",
+                        "t.me",
+                        ".t.me",
+                        "telegram.me",
+                        ".telegram.me",
+                        "telegra.ph",
+                        ".telegra.ph",
+                        "telesco.pe",
+                        ".telesco.pe",
+                        "tdesktop.com",
+                        ".tdesktop.com"
+                    }
                 }
             };
         }

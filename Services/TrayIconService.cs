@@ -30,6 +30,9 @@ namespace QuickDnsSwitcher.Services
         public event Action? ShowWindowRequested;
         public event Action<DnsProfile>? ApplyProfileRequested;
         public event Action? ToggleSplitDnsRequested;
+        public event Action? ToggleZapretRequested;
+        public event Action? ToggleTelegramProxyRequested;
+        public event Action<string>? SwitchZapretStrategyRequested;
         public event Action? ResetDhcpRequested;
         public event Action? FlushDnsRequested;
         public event Action? ExitRequested;
@@ -66,7 +69,13 @@ namespace QuickDnsSwitcher.Services
             string activeStatusText,
             TrayBadgeState badgeState,
             bool isSplitDnsActive = false,
-            int splitServiceCount = 0)
+            int splitServiceCount = 0,
+            bool isZapretInstalled = false,
+            bool isZapretActive = false,
+            string? zapretStrategyName = null,
+            IReadOnlyList<ZapretStrategyInfo>? zapretStrategies = null,
+            bool isTelegramProxyActive = false,
+            int telegramProxyPort = 1443)
         {
             if (_disposed)
             {
@@ -86,6 +95,59 @@ namespace QuickDnsSwitcher.Services
             _menu.Items.Add(header);
             _menu.Items.Add(new ToolStripSeparator());
 
+            string splitLabel = isSplitDnsActive
+                ? $"● Split-DNS: Вкл ({splitServiceCount}) — отключить"
+                : $"Split-DNS: Выкл ({splitServiceCount}) — включить";
+            var splitItem = new ToolStripMenuItem(splitLabel)
+            {
+                Checked = isSplitDnsActive
+            };
+            splitItem.Click += (_, _) => ToggleSplitDnsRequested?.Invoke();
+            _menu.Items.Add(splitItem);
+
+            if (isZapretInstalled)
+            {
+                string stratSuffix = string.IsNullOrWhiteSpace(zapretStrategyName) ? "" : $" · {zapretStrategyName}";
+                string zapretLabel = isZapretActive
+                    ? $"● Zapret: Вкл{stratSuffix} — остановить"
+                    : $"Zapret: Выкл{stratSuffix} — запустить";
+                var zapretToggleItem = new ToolStripMenuItem(zapretLabel)
+                {
+                    Checked = isZapretActive
+                };
+                zapretToggleItem.Click += (_, _) => ToggleZapretRequested?.Invoke();
+                _menu.Items.Add(zapretToggleItem);
+
+                if (zapretStrategies != null && zapretStrategies.Count > 0)
+                {
+                    var stratSubmenu = new ToolStripMenuItem("Zapret стратегии");
+                    foreach (var s in zapretStrategies)
+                    {
+                        bool isCurrent = string.Equals(s.DisplayName, zapretStrategyName, StringComparison.OrdinalIgnoreCase);
+                        var item = new ToolStripMenuItem(isCurrent ? $"● {s.DisplayName}" : s.DisplayName)
+                        {
+                            Checked = isCurrent
+                        };
+                        string capturedFile = s.FileName;
+                        item.Click += (_, _) => SwitchZapretStrategyRequested?.Invoke(capturedFile);
+                        stratSubmenu.DropDownItems.Add(item);
+                    }
+                    _menu.Items.Add(stratSubmenu);
+                }
+            }
+
+            string tgLabel = isTelegramProxyActive
+                ? $"● Telegram Proxy: Вкл (:{telegramProxyPort}) — отключить"
+                : $"Telegram Proxy: Выкл (:{telegramProxyPort}) — включить";
+            var tgItem = new ToolStripMenuItem(tgLabel)
+            {
+                Checked = isTelegramProxyActive
+            };
+            tgItem.Click += (_, _) => ToggleTelegramProxyRequested?.Invoke();
+            _menu.Items.Add(tgItem);
+
+            _menu.Items.Add(new ToolStripSeparator());
+
             AddCategorySubmenu("Избранное", profiles.Where(p => p.IsFavorite));
             AddCategorySubmenu("Smart DNS", profiles.Where(p => p.Category == DnsCategory.SmartAi));
             AddCategorySubmenu("Публичные", profiles.Where(p => p.Category == DnsCategory.Public));
@@ -98,16 +160,6 @@ namespace QuickDnsSwitcher.Services
             }
 
             _menu.Items.Add(new ToolStripSeparator());
-
-            string splitLabel = isSplitDnsActive
-                ? $"● Split-DNS: Вкл ({splitServiceCount}) — отключить"
-                : $"Split-DNS: Выкл ({splitServiceCount}) — включить";
-            var splitItem = new ToolStripMenuItem(splitLabel)
-            {
-                Checked = isSplitDnsActive
-            };
-            splitItem.Click += (_, _) => ToggleSplitDnsRequested?.Invoke();
-            _menu.Items.Add(splitItem);
 
             var resetItem = new ToolStripMenuItem("Сбросить (DHCP)");
             resetItem.Click += (_, _) => ResetDhcpRequested?.Invoke();

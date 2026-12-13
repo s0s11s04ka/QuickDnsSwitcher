@@ -2,7 +2,7 @@
 bin/
 obj/
 publish/
-publish-lite/
+publish-*/
 
 # Local test suite (kept locally, excluded from GitHub repo)
 QuickDnsSwitcher.Tests/

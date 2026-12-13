@@ -209,7 +209,38 @@
                              Margin="0,0,0,12"/>
 
                     <StackPanel DockPanel.Dock="Top">
-                        <RadioButton x:Name="CatAll" Style="{StaticResource SidebarRadioStyle}" IsChecked="True" Checked="Category_Changed">
+                        <TextBlock Text="ОСНОВНОЕ"
+                                   FontSize="10"
+                                   FontWeight="SemiBold"
+                                   Foreground="#666666"
+                                   Margin="10,0,0,4"/>
+                        <RadioButton x:Name="CatSplitDns" Style="{StaticResource SidebarRadioStyle}" IsChecked="True" Checked="Category_Changed">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="SplitSidebarDot" Width="6" Height="6" Fill="#525252" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="CatSplitDnsText" Text="Split-DNS"/>
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="CatZapret" Style="{StaticResource SidebarRadioStyle}" Checked="Category_Changed">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="ZapretSidebarDot" Width="6" Height="6" Fill="#525252" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="CatZapretText" Text="Zapret (DPI)"/>
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="CatTelegram" Style="{StaticResource SidebarRadioStyle}" Checked="Category_Changed">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="TelegramSidebarDot" Width="6" Height="6" Fill="#525252" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="CatTelegramText" Text="Telegram"/>
+                            </StackPanel>
+                        </RadioButton>
+
+                        <Separator Background="#252525" Margin="2,8,2,8"/>
+
+                        <TextBlock Text="ГЛОБАЛЬНЫЙ DNS"
+                                   FontSize="10"
+                                   FontWeight="SemiBold"
+                                   Foreground="#666666"
+                                   Margin="10,0,0,4"/>
+                        <RadioButton x:Name="CatAll" Style="{StaticResource SidebarRadioStyle}" Checked="Category_Changed">
                             <TextBlock x:Name="CatAllText" Text="Все"/>
                         </RadioButton>
                         <RadioButton x:Name="CatFavorites" Style="{StaticResource SidebarRadioStyle}" Checked="Category_Changed">
@@ -226,13 +257,6 @@
                         </RadioButton>
                         <RadioButton x:Name="CatCustom" Style="{StaticResource SidebarRadioStyle}" Checked="Category_Changed">
                             <TextBlock x:Name="CatCustomText" Text="Мои профили"/>
-                        </RadioButton>
-                        <Separator Background="#252525" Margin="2,6,2,6"/>
-                        <RadioButton x:Name="CatSplitDns" Style="{StaticResource SidebarRadioStyle}" Checked="Category_Changed">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Ellipse x:Name="SplitSidebarDot" Width="6" Height="6" Fill="#525252" Margin="0,0,7,0" VerticalAlignment="Center"/>
-                                <TextBlock x:Name="CatSplitDnsText" Text="Сервисы"/>
-                            </StackPanel>
                         </RadioButton>
                     </StackPanel>
 
@@ -503,6 +527,660 @@
                                HorizontalAlignment="Center"
                                Margin="0,36,0,0"
                                Visibility="Collapsed"/>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ZAPRET (DPI BYPASS) VIEW -->
+            <ScrollViewer x:Name="ZapretScrollViewer"
+                          Grid.Column="1"
+                          Visibility="Collapsed"
+                          VerticalScrollBarVisibility="Auto"
+                          Padding="14,12">
+                <StackPanel>
+                    <!-- Setup / External Detect Banner -->
+                    <Border x:Name="ZapretSetupCard"
+                            Visibility="Collapsed"
+                            Background="#161616"
+                            BorderBrush="#333333"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="14,12"
+                            Margin="0,0,0,8">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock x:Name="ZapretSetupTitleText"
+                                           Text="Zapret не установлен"
+                                           FontSize="13.5"
+                                           FontWeight="SemiBold"
+                                           Foreground="#EFEFEF"
+                                           Margin="0,0,0,3"/>
+                                <TextBlock x:Name="ZapretSetupSubtitleText"
+                                           Text="Скачайте официальный пакет Flowseal/zapret-discord-youtube с GitHub или выберите существующую папку."
+                                           FontSize="11.5"
+                                           Foreground="#8A8A8A"
+                                           TextWrapping="Wrap"/>
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="ZapretAttachExternalButton"
+                                        Content="Подключить"
+                                        Visibility="Collapsed"
+                                        Style="{StaticResource PrimaryButtonStyle}"
+                                        Click="ZapretAttachExternal_Click"
+                                        Margin="0,0,6,0"/>
+                                <Button x:Name="ZapretDownloadButton"
+                                        Content="Скачать с GitHub"
+                                        Style="{StaticResource PrimaryButtonStyle}"
+                                        Click="ZapretDownload_Click"
+                                        Margin="0,0,6,0"/>
+                                <Button Content="Выбрать папку..."
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Click="ZapretBrowseFolder_Click"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- Main Control Header Card -->
+                    <Border x:Name="ZapretControlCard"
+                            Background="#161616"
+                            BorderBrush="#262626"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="14,12"
+                            Margin="0,0,0,8">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                        <Ellipse x:Name="ZapretPanelDot" Width="7" Height="7" Fill="#666666" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Zapret (DPI-обход Discord / YouTube)" FontSize="14" FontWeight="SemiBold" Foreground="#EFEFEF" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="ZapretVersionTag"
+                                                   Text=""
+                                                   FontSize="11"
+                                                   FontFamily="Consolas"
+                                                   Foreground="#7D7D7D"
+                                                   Margin="8,0,0,0"
+                                                   VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="ZapretPanelStatusText"
+                                               Text="Не установлен"
+                                               FontSize="11.5"
+                                               FontFamily="Consolas"
+                                               Foreground="#9A9A9A"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="ZapretBundleUpdateButton"
+                                            Content="Обновить Zapret"
+                                            Visibility="Collapsed"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            BorderBrush="#484848"
+                                            Click="ZapretDownload_Click"
+                                            Margin="0,0,6,0"/>
+                                    <Button x:Name="ZapretToggleButton"
+                                            Content="Запустить"
+                                            Style="{StaticResource PrimaryButtonStyle}"
+                                            Click="ZapretToggle_Click"
+                                            Margin="0,0,6,0"
+                                            MinWidth="96"/>
+                                    <Button x:Name="ZapretServiceInstallButton"
+                                            Content="Установить службу"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            ToolTip="Установить или переустановить системную службу Windows (автозапуск и работа после закрытия окна)"
+                                            Click="ZapretServiceInstall_Click"
+                                            Margin="0,0,6,0"/>
+                                    <Button x:Name="ZapretServiceRemoveButton"
+                                            Content="Удалить службы"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            ToolTip="Остановить и удалить службы zapret и WinDivert"
+                                            Click="ZapretServiceRemove_Click"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <Grid Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="10"/>
+                                    <ColumnDefinition Width="290"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Стратегия:" FontSize="12" Foreground="#B5B5B5" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="ZapretStrategyCombo"
+                                          Grid.Column="2"
+                                          Style="{StaticResource DarkComboBoxStyle}"
+                                          DisplayMemberPath="DisplayName"
+                                          SelectionChanged="ZapretStrategyCombo_SelectionChanged"/>
+                                <TextBlock x:Name="ZapretFolderLabel"
+                                           Grid.Column="4"
+                                           Text=""
+                                           FontSize="11"
+                                           FontFamily="Consolas"
+                                           Foreground="#737373"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Inner Section Tabs -->
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                        <RadioButton x:Name="ZapretTabSettings" Content="Настройки" GroupName="ZapretInnerTabs" IsChecked="True" Style="{StaticResource SidebarRadioStyle}" Margin="0,0,6,0" Checked="ZapretInnerTab_Changed"/>
+                        <RadioButton x:Name="ZapretTabLists" Content="Списки" GroupName="ZapretInnerTabs" Style="{StaticResource SidebarRadioStyle}" Margin="0,0,6,0" Checked="ZapretInnerTab_Changed"/>
+                        <RadioButton x:Name="ZapretTabDiag" Content="Диагностика" GroupName="ZapretInnerTabs" Style="{StaticResource SidebarRadioStyle}" Margin="0,0,6,0" Checked="ZapretInnerTab_Changed"/>
+                        <RadioButton x:Name="ZapretTabTests" Content="Тест стратегий" GroupName="ZapretInnerTabs" Style="{StaticResource SidebarRadioStyle}" Checked="ZapretInnerTab_Changed"/>
+                    </StackPanel>
+
+                    <!-- TAB 1: SETTINGS -->
+                    <StackPanel x:Name="ZapretSettingsPanel">
+                        <Border Background="#161616" BorderBrush="#262626" BorderThickness="1" CornerRadius="6" Padding="14,12" Margin="0,0,0,8">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="150"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="8"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="8"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="8"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="8"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <!-- Game Filter -->
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Game Filter" FontSize="12" Foreground="#DCDCDC" VerticalAlignment="Center"/>
+                                <WrapPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <ComboBox x:Name="ZapretGameFilterModeCombo"
+                                              Width="145"
+                                              Style="{StaticResource DarkComboBoxStyle}"
+                                              Margin="0,0,8,0"/>
+                                    <TextBlock Text="TCP:" FontSize="11.5" Foreground="#8A8A8A" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                    <TextBox x:Name="ZapretGameFilterTcpBox"
+                                             Width="115"
+                                             Style="{StaticResource DarkTextBoxStyle}"
+                                             FontFamily="Consolas"
+                                             FontSize="11.5"
+                                             Margin="0,0,8,0"/>
+                                    <TextBlock Text="UDP:" FontSize="11.5" Foreground="#8A8A8A" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                    <TextBox x:Name="ZapretGameFilterUdpBox"
+                                             Width="115"
+                                             Style="{StaticResource DarkTextBoxStyle}"
+                                             FontFamily="Consolas"
+                                             FontSize="11.5"/>
+                                </WrapPanel>
+                                <Button Grid.Row="0" Grid.Column="2" Content="Сохранить" Style="{StaticResource SecondaryButtonStyle}" Click="ZapretSaveGameFilter_Click" Margin="8,0,0,0"/>
+
+                                <!-- IPSet Filter -->
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="IPSet Filter" FontSize="12" Foreground="#DCDCDC" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="ZapretIpsetModeCombo"
+                                          Grid.Row="2" Grid.Column="1"
+                                          Width="280"
+                                          HorizontalAlignment="Left"
+                                          Style="{StaticResource DarkComboBoxStyle}"
+                                          SelectionChanged="ZapretIpsetMode_SelectionChanged"/>
+                                <Button x:Name="ZapretUpdateIpsetButton" Grid.Row="2" Grid.Column="2" Content="Обновить IPSet" Style="{StaticResource SecondaryButtonStyle}" Click="ZapretUpdateIpset_Click" Margin="8,0,0,0"/>
+
+                                <!-- YouTube WS -->
+                                <TextBlock Grid.Row="4" Grid.Column="0" Text="YouTube WS" FontSize="12" Foreground="#DCDCDC" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="ZapretYoutubeWsCombo"
+                                          Grid.Row="4" Grid.Column="1"
+                                          Width="280"
+                                          HorizontalAlignment="Left"
+                                          Style="{StaticResource DarkComboBoxStyle}"
+                                          SelectionChanged="ZapretYoutubeWs_SelectionChanged"/>
+                                <TextBlock Grid.Row="4" Grid.Column="2" Text="Window size fix" FontSize="11" Foreground="#737373" VerticalAlignment="Center" Margin="8,0,0,0"/>
+
+                                <!-- Active Fakes -->
+                                <TextBlock Grid.Row="6" Grid.Column="0" Text="Discord UDP Fake" FontSize="12" Foreground="#DCDCDC" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="ZapretDiscordFakeCombo"
+                                          Grid.Row="6" Grid.Column="1"
+                                          Width="280"
+                                          HorizontalAlignment="Left"
+                                          Style="{StaticResource DarkComboBoxStyle}"
+                                          SelectionChanged="ZapretDiscordFake_SelectionChanged"/>
+
+                                <TextBlock Grid.Row="8" Grid.Column="0" Text="GameFilter UDP Fake" FontSize="12" Foreground="#DCDCDC" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="ZapretGameFakeCombo"
+                                          Grid.Row="8" Grid.Column="1"
+                                          Width="280"
+                                          HorizontalAlignment="Left"
+                                          Style="{StaticResource DarkComboBoxStyle}"
+                                          SelectionChanged="ZapretGameFake_SelectionChanged"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- Hosts & Bundle Maintenance Card -->
+                        <Border Background="#161616" BorderBrush="#262626" BorderThickness="1" CornerRadius="6" Padding="14,11">
+                            <StackPanel>
+                                <WrapPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                    <Button x:Name="ZapretUpdateHostsButton" Content="Обновить hosts" Style="{StaticResource SecondaryButtonStyle}" Click="ZapretUpdateHosts_Click" Margin="0,0,6,4"/>
+                                    <Button Content="Убрать блок hosts" Style="{StaticResource SecondaryButtonStyle}" Click="ZapretRemoveHosts_Click" Margin="0,0,6,4"/>
+                                    <Button Content="Открыть папку" Style="{StaticResource SecondaryButtonStyle}" Click="ZapretOpenFolder_Click" Margin="0,0,6,4"/>
+                                    <Button Content="Сменить папку..." Style="{StaticResource SecondaryButtonStyle}" Click="ZapretBrowseFolder_Click" Margin="0,0,6,4"/>
+                                    <Button x:Name="ZapretCheckBundleUpdateButton" Content="Проверить обновления" Style="{StaticResource SecondaryButtonStyle}" Click="ZapretCheckBundleUpdate_Click" Margin="0,0,0,4"/>
+                                </WrapPanel>
+                                <WrapPanel Orientation="Horizontal">
+                                    <CheckBox x:Name="ZapretAutoUpdateFlagCheck"
+                                              Content="Флаг check_updates.enabled (как в service.bat)"
+                                              Style="{StaticResource DarkCheckBoxStyle}"
+                                              Margin="0,0,18,0"
+                                              Checked="ZapretAutoUpdateFlag_Changed"
+                                              Unchecked="ZapretAutoUpdateFlag_Changed"/>
+                                    <CheckBox x:Name="ZapretAppBundleUpdateCheck"
+                                              Content="Проверять обновления Zapret при запуске программы"
+                                              Style="{StaticResource DarkCheckBoxStyle}"
+                                              Checked="ZapretAppSetting_Changed"
+                                              Unchecked="ZapretAppSetting_Changed"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- TAB 2: USER LISTS EDITOR -->
+                    <Border x:Name="ZapretListsPanel"
+                            Visibility="Collapsed"
+                            Background="#161616"
+                            BorderBrush="#262626"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="14,12">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="260"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Файл списка:" FontSize="12" Foreground="#DCDCDC" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <ComboBox x:Name="ZapretUserListCombo"
+                                          Grid.Column="1"
+                                          Style="{StaticResource DarkComboBoxStyle}"
+                                          SelectionChanged="ZapretUserListCombo_SelectionChanged"/>
+                                <Button Grid.Column="3" Content="Сохранить список" Style="{StaticResource PrimaryButtonStyle}" Click="ZapretSaveUserList_Click" Margin="0,0,6,0"/>
+                                <Button Grid.Column="4" Content="Открыть папку lists" Style="{StaticResource SecondaryButtonStyle}" Click="ZapretOpenListsFolder_Click"/>
+                            </Grid>
+
+                            <TextBox x:Name="ZapretUserListEditorBox"
+                                     Style="{StaticResource DarkTextBoxStyle}"
+                                     AcceptsReturn="True"
+                                     Height="250"
+                                     VerticalScrollBarVisibility="Auto"
+                                     HorizontalScrollBarVisibility="Auto"
+                                     FontFamily="Consolas"
+                                     FontSize="12"
+                                     Tag="По одному домену или IP/CIDR на строку..."/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- TAB 3: DIAGNOSTICS -->
+                    <Border x:Name="ZapretDiagPanel"
+                            Visibility="Collapsed"
+                            Background="#161616"
+                            BorderBrush="#262626"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="14,12">
+                        <StackPanel>
+                            <WrapPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                <Button x:Name="ZapretRunDiagButton" Content="Запустить диагностику" Style="{StaticResource PrimaryButtonStyle}" Click="ZapretRunDiag_Click" Margin="0,0,6,4"/>
+                                <Button x:Name="ZapretClearDiscordCacheButton" Content="Очистить кэш Discord" Style="{StaticResource SecondaryButtonStyle}" Click="ZapretClearDiscordCache_Click" Margin="0,0,6,4"/>
+                                <Button x:Name="ZapretFixTcpTimestampsButton" Content="Вкл. TCP timestamps" Visibility="Collapsed" Style="{StaticResource SecondaryButtonStyle}" Click="ZapretFixTcpTimestamps_Click" Margin="0,0,6,4"/>
+                                <Button x:Name="ZapretFixWinDivertButton" Content="Очистить WinDivert" Visibility="Collapsed" Style="{StaticResource SecondaryButtonStyle}" Click="ZapretFixWinDivert_Click" Margin="0,0,6,4"/>
+                                <Button x:Name="ZapretFixConflictsButton" Content="Удалить конфликты" Visibility="Collapsed" Style="{StaticResource SecondaryButtonStyle}" Click="ZapretFixConflicts_Click" Margin="0,0,0,4"/>
+                            </WrapPanel>
+
+                            <ItemsControl x:Name="ZapretDiagItemsControl">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type models:ZapretDiagItem}">
+                                        <Border Background="#1B1B1B" BorderBrush="#262626" BorderThickness="1" CornerRadius="5" Padding="10,7" Margin="0,0,0,5">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="220"/>
+                                                    <ColumnDefinition Width="120"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="{Binding Title}" FontSize="12" FontWeight="SemiBold" Foreground="#EAEAEA" VerticalAlignment="Center"/>
+                                                <TextBlock Grid.Column="1" Text="{Binding StatusText}" FontSize="11.5" FontFamily="Consolas" VerticalAlignment="Center">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Foreground" Value="#4ADE80"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Severity}" Value="{x:Static models:ZapretDiagSeverity.Warning}">
+                                                                    <Setter Property="Foreground" Value="#F59E0B"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Severity}" Value="{x:Static models:ZapretDiagSeverity.Error}">
+                                                                    <Setter Property="Foreground" Value="#F87171"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                                <TextBlock Grid.Column="2" Text="{Binding Details}" ToolTip="{Binding Details}" FontSize="11.5" Foreground="#9A9A9A" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- TAB 4: STRATEGY TESTER -->
+                    <Border x:Name="ZapretTestsPanel"
+                            Visibility="Collapsed"
+                            Background="#161616"
+                            BorderBrush="#262626"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="14,12">
+                        <StackPanel>
+                            <WrapPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                <Button x:Name="ZapretTestCurrentButton" Content="Проверить текущую" Style="{StaticResource SecondaryButtonStyle}" Click="ZapretTestCurrent_Click" Margin="0,0,6,4"/>
+                                <Button x:Name="ZapretTestAutoButton" Content="Автоподбор стратегий" Style="{StaticResource PrimaryButtonStyle}" Click="ZapretTestAuto_Click" Margin="0,0,6,4"/>
+                                <Button x:Name="ZapretTestCancelButton" Content="Стоп" Visibility="Collapsed" Style="{StaticResource SecondaryButtonStyle}" Click="ZapretTestCancel_Click" Margin="0,0,6,4"/>
+                                <Button x:Name="ZapretApplyBestButton" Content="Применить лучшую" Visibility="Collapsed" Style="{StaticResource SecondaryButtonStyle}" BorderBrush="#484848" Click="ZapretApplyBest_Click" Margin="0,0,0,4"/>
+                            </WrapPanel>
+
+                            <TextBlock x:Name="ZapretTestProgressText"
+                                       Text="Проверка доступности Discord, YouTube, Google и Cloudflare по targets.txt. Автоподбор требует запуска от имени администратора."
+                                       FontSize="11.5"
+                                       Foreground="#8A8A8A"
+                                       TextWrapping="Wrap"
+                                       Margin="0,0,0,8"/>
+
+                            <ItemsControl x:Name="ZapretTestResultsControl">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type models:ZapretStrategyTestResult}">
+                                        <Border Background="#1B1B1B" BorderThickness="1" CornerRadius="5" Padding="10,8" Margin="0,0,0,6">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="BorderBrush" Value="#262626"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsBest}" Value="True">
+                                                            <Setter Property="BorderBrush" Value="#4ADE80"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <StackPanel>
+                                                <!-- Top summary row -->
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="190"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="{Binding StrategyName}" FontSize="12.5" FontWeight="SemiBold" Foreground="#EAEAEA" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding MetricsText}" FontSize="11.5" FontFamily="Consolas" VerticalAlignment="Center" Margin="0,0,8,0">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Foreground" Value="#D4D4D4"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsBest}" Value="True">
+                                                                        <Setter Property="Foreground" Value="#4ADE80"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding FailedToStart}" Value="True">
+                                                                        <Setter Property="Foreground" Value="#F87171"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <Button Content="{Binding ExpandButtonText}"
+                                                                Visibility="{Binding HasTargetResults, Converter={StaticResource BoolToVis}}"
+                                                                Style="{StaticResource SecondaryButtonStyle}"
+                                                                FontSize="11"
+                                                                Padding="8,3"
+                                                                Margin="0,0,6,0"
+                                                                Tag="{Binding}"
+                                                                Click="ZapretToggleStrategyDetails_Click"/>
+                                                        <Button Content="Применить"
+                                                                Style="{StaticResource SecondaryButtonStyle}"
+                                                                FontSize="11"
+                                                                Padding="8,3"
+                                                                Tag="{Binding}"
+                                                                Click="ZapretApplyRowStrategy_Click"/>
+                                                    </StackPanel>
+                                                </Grid>
+
+                                                <!-- Service group breakdown + failed targets -->
+                                                <TextBlock Text="{Binding WorkedSummary}"
+                                                           Visibility="{Binding HasWorkedSummary, Converter={StaticResource BoolToVis}}"
+                                                           FontSize="11"
+                                                           Foreground="#9A9A9A"
+                                                           TextWrapping="Wrap"
+                                                           Margin="0,5,0,0"/>
+                                                <TextBlock Text="{Binding FailedSummary}"
+                                                           Visibility="{Binding HasFailedSummary, Converter={StaticResource BoolToVis}}"
+                                                           FontSize="11"
+                                                           Foreground="#D4D4D4"
+                                                           TextWrapping="Wrap"
+                                                           Margin="0,2,0,0"/>
+
+                                                <!-- Expandable per-endpoint results table -->
+                                                <Border Visibility="{Binding IsExpanded, Converter={StaticResource BoolToVis}}"
+                                                        Background="#121212"
+                                                        BorderBrush="#252525"
+                                                        BorderThickness="1"
+                                                        CornerRadius="4"
+                                                        Padding="8,6"
+                                                        Margin="0,6,0,0">
+                                                    <ItemsControl ItemsSource="{Binding TargetResults}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate DataType="{x:Type models:ZapretTargetTestResult}">
+                                                                <Grid Margin="0,2">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="42"/>
+                                                                        <ColumnDefinition Width="175"/>
+                                                                        <ColumnDefinition Width="*"/>
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <TextBlock Grid.Column="0" Text="{Binding StatusBadge}" FontSize="11" FontFamily="Consolas" FontWeight="SemiBold" VerticalAlignment="Center">
+                                                                        <TextBlock.Style>
+                                                                            <Style TargetType="TextBlock">
+                                                                                <Setter Property="Foreground" Value="#F87171"/>
+                                                                                <Style.Triggers>
+                                                                                    <DataTrigger Binding="{Binding OverallOk}" Value="True">
+                                                                                        <Setter Property="Foreground" Value="#4ADE80"/>
+                                                                                    </DataTrigger>
+                                                                                </Style.Triggers>
+                                                                            </Style>
+                                                                        </TextBlock.Style>
+                                                                    </TextBlock>
+                                                                    <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="11.5" Foreground="#DCDCDC" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
+                                                                    <TextBlock Grid.Column="2" Text="{Binding DisplayDetail}" FontSize="11" FontFamily="Consolas" Foreground="#8A8A8A" VerticalAlignment="Center"/>
+                                                                </Grid>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </Border>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- TELEGRAM PROXY VIEW -->
+            <ScrollViewer x:Name="TelegramScrollViewer"
+                          Grid.Column="1"
+                          Visibility="Collapsed"
+                          VerticalScrollBarVisibility="Auto"
+                          Padding="14,12">
+                <StackPanel>
+                    <!-- 1. Control Header Card -->
+                    <Border Background="#161616" BorderBrush="#262626" BorderThickness="1" CornerRadius="6" Padding="14,12" Margin="0,0,0,8">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                        <Ellipse x:Name="TelegramPanelDot" Width="7" Height="7" Fill="#666666" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Telegram Proxy (MTProto → WebSocket)" FontSize="14" FontWeight="SemiBold" Foreground="#EFEFEF" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="TelegramPanelStatusText"
+                                               Text="Выключен"
+                                               FontSize="11.5"
+                                               FontFamily="Consolas"
+                                               Foreground="#9A9A9A"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="TelegramToggleButton"
+                                            Content="Включить"
+                                            Style="{StaticResource PrimaryButtonStyle}"
+                                            Click="TelegramToggle_Click"
+                                            Margin="0,0,6,0"
+                                            MinWidth="96"/>
+                                    <Button x:Name="TelegramOpenClientButton"
+                                            Content="Открыть в Telegram"
+                                            ToolTip="Запустить прокси (если выключен) и передать настройки в Telegram Desktop через tg://proxy"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Click="TelegramOpenClient_Click"
+                                            Margin="0,0,6,0"/>
+                                    <Button Content="Копировать"
+                                            ToolTip="Скопировать ссылку tg://proxy в буфер обмена"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Click="TelegramCopyLink_Click"
+                                            Margin="0,0,6,0"/>
+                                    <Button x:Name="TelegramProbeButton"
+                                            Content="Тест WS"
+                                            ToolTip="Проверить прямое WebSocket-соединение до серверов Telegram (DC2 / DC4)"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Click="TelegramProbe_Click"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <TextBlock Text="Встроенный C# MTProto-прокси (замена tgwsproxy): заворачивает трафик Telegram Desktop в пул прямых WebSocket-соединений (wss://kws*.web.telegram.org) без Python и сторонних окон."
+                                       FontSize="11"
+                                       Foreground="#7D7D7D"
+                                       TextWrapping="Wrap"
+                                       Margin="0,8,0,0"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 2. Settings Card -->
+                    <Border Background="#161616" BorderBrush="#262626" BorderThickness="1" CornerRadius="6" Padding="14,12" Margin="0,0,0,8">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="165"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="8"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="8"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="8"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Адрес и порт:" FontSize="12" Foreground="#DCDCDC" VerticalAlignment="Center"/>
+                                <WrapPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBox x:Name="TelegramHostBox" Width="125" Style="{StaticResource DarkTextBoxStyle}" FontFamily="Consolas" FontSize="11.5" Margin="0,0,8,0"/>
+                                    <TextBlock Text="Порт:" FontSize="11.5" Foreground="#8A8A8A" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBox x:Name="TelegramPortBox" Width="75" Style="{StaticResource DarkTextBoxStyle}" FontFamily="Consolas" FontSize="11.5" Margin="0,0,14,0"/>
+                                    <TextBlock Text="Пул WS:" FontSize="11.5" Foreground="#8A8A8A" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBox x:Name="TelegramPoolSizeBox" Width="50" Style="{StaticResource DarkTextBoxStyle}" FontFamily="Consolas" FontSize="11.5"/>
+                                </WrapPanel>
+                                <Button Grid.Row="0" Grid.Column="2" Content="Сохранить" Style="{StaticResource PrimaryButtonStyle}" Click="TelegramSaveSettings_Click" Margin="8,0,0,0"/>
+
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Secret (32 hex):" FontSize="12" Foreground="#DCDCDC" VerticalAlignment="Center"/>
+                                <TextBox x:Name="TelegramSecretBox" Grid.Row="2" Grid.Column="1" Style="{StaticResource DarkTextBoxStyle}" FontFamily="Consolas" FontSize="11.5"/>
+                                <Button Grid.Row="2" Grid.Column="2" Content="Сгенерировать" Style="{StaticResource SecondaryButtonStyle}" Click="TelegramGenerateSecret_Click" Margin="8,0,0,0"/>
+
+                                <TextBlock Grid.Row="4" Grid.Column="0" Text="Перенаправление DC:" FontSize="12" Foreground="#DCDCDC" VerticalAlignment="Center"/>
+                                <TextBox x:Name="TelegramDcRedirectsBox" Grid.Row="4" Grid.Column="1" Style="{StaticResource DarkTextBoxStyle}" FontFamily="Consolas" FontSize="11.5" Tag="2:149.154.167.220, 4:149.154.167.220"/>
+
+                                <TextBlock Grid.Row="6" Grid.Column="0" Text="Свои CF-домены (опц.):" FontSize="12" Foreground="#DCDCDC" VerticalAlignment="Center"/>
+                                <TextBox x:Name="TelegramCustomCfBox" Grid.Row="6" Grid.Column="1" Style="{StaticResource DarkTextBoxStyle}" FontFamily="Consolas" FontSize="11.5" Tag="Оставьте пустым для встроенного пула CF"/>
+                            </Grid>
+
+                            <WrapPanel Orientation="Horizontal" Margin="0,10,0,8">
+                                <CheckBox x:Name="TelegramFrontingCheck" Content="TLS SNI Fronting (sprinthost.ru)" Style="{StaticResource DarkCheckBoxStyle}" Margin="0,0,16,4"/>
+                                <CheckBox x:Name="TelegramCfFallbackCheck" Content="Cloudflare WS Fallback" Style="{StaticResource DarkCheckBoxStyle}" Margin="0,0,16,4"/>
+                                <CheckBox x:Name="TelegramTcpFallbackCheck" Content="Direct TCP:443 Fallback" Style="{StaticResource DarkCheckBoxStyle}" Margin="0,0,16,4"/>
+                                <CheckBox x:Name="TelegramPaddedCheck" Content="dd-секрет в ссылке tg://" Style="{StaticResource DarkCheckBoxStyle}" Margin="0,0,0,4"/>
+                            </WrapPanel>
+
+                            <WrapPanel Orientation="Horizontal">
+                                <Button Content="Включить веб-домены Telegram (t.me) в Split-DNS"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Click="TelegramEnableSplitPreset_Click"
+                                        Margin="0,0,6,0"/>
+                                <Button Content="Сбросить кэш маршрутов"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Click="TelegramResetRoutes_Click"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 3. Diagnostics & Log Card -->
+                    <Border Background="#161616" BorderBrush="#262626" BorderThickness="1" CornerRadius="6" Padding="14,11">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="TelegramProbeSummaryText"
+                                           Text="Журнал Telegram Proxy"
+                                           FontSize="12"
+                                           FontWeight="SemiBold"
+                                           Foreground="#DCDCDC"
+                                           VerticalAlignment="Center"/>
+                                <TextBlock x:Name="TelegramStatsDetailText"
+                                           Grid.Column="1"
+                                           Text=""
+                                           FontSize="11"
+                                           FontFamily="Consolas"
+                                           Foreground="#8A8A8A"
+                                           VerticalAlignment="Center"/>
+                            </Grid>
+
+                            <TextBox x:Name="TelegramLogBox"
+                                     IsReadOnly="True"
+                                     TextWrapping="NoWrap"
+                                     Height="165"
+                                     HorizontalScrollBarVisibility="Auto"
+                                     VerticalScrollBarVisibility="Auto"
+                                     Background="#0E0E0E"
+                                     Foreground="#BDBDBD"
+                                     BorderBrush="#242424"
+                                     BorderThickness="1"
+                                     FontFamily="Consolas"
+                                     FontSize="11"
+                                     Padding="8,6"/>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </ScrollViewer>
 

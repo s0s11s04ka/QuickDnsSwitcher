@@ -32,5 +32,7 @@ namespace QuickDnsSwitcher.Models
                 return IsDhcpDns ? $"DHCP ({list})" : list;
             }
         }
+
+        public override string ToString() => DisplayName;
     }
 }
