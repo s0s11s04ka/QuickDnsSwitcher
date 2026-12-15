@@ -292,28 +292,33 @@ namespace QuickDnsSwitcher.Services
 
             // 7. Orphaned WinDivert check
             var winws2 = Process.GetProcessesByName("winws2");
+            var winws1 = Process.GetProcessesByName("winws");
             bool winws2Running = winws2.Length > 0;
+            bool winws1Running = winws1.Length > 0;
+            bool anyWinwsRunning = winws2Running || winws1Running;
             foreach (var p in winws2) p.Dispose();
+            foreach (var p in winws1) p.Dispose();
             var wdState = ZapretService.QueryServiceState("WinDivert");
-            if (!winws2Running && (wdState == ZapretServiceState.Running || wdState == ZapretServiceState.StopPending))
+            if (!anyWinwsRunning && (wdState == ZapretServiceState.Running || wdState == ZapretServiceState.StopPending))
             {
                 report.HasOrphanedWinDivert = true;
                 report.Items.Add(new ZapretDiagItem
                 {
                     Title = "Зависшая служба WinDivert",
                     StatusText = wdState.ToString(),
-                    Details = "winws2.exe не запущен, но служба WinDivert остаётся активной — можно очистить.",
+                    Details = "winws2.exe / winws.exe не запущен, но служба WinDivert остаётся активной — можно очистить.",
                     Severity = ZapretDiagSeverity.Warning,
                     FixActionId = "cleanup_windivert"
                 });
             }
             else
             {
+                string activeProc = winws2Running ? "winws2.exe" : "winws.exe";
                 report.Items.Add(new ZapretDiagItem
                 {
                     Title = "Состояние WinDivert",
                     StatusText = "OK",
-                    Details = winws2Running ? "Активен вместе с winws2.exe" : "Не запущен / не мешает",
+                    Details = anyWinwsRunning ? $"Активен вместе с {activeProc}" : "Не запущен / не мешает",
                     Severity = ZapretDiagSeverity.Ok
                 });
             }

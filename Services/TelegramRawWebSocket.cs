@@ -29,11 +29,13 @@ namespace QuickDnsSwitcher.Services
         private volatile bool _closed;
 
         public DateTime CreatedUtc { get; } = DateTime.UtcNow;
+        public bool UsedFronting { get; }
 
-        private TelegramRawWebSocket(TcpClient tcp, Stream stream)
+        private TelegramRawWebSocket(TcpClient tcp, Stream stream, bool usedFronting)
         {
             _tcp = tcp;
             _stream = stream;
+            UsedFronting = usedFronting;
         }
 
         public bool IsStale(TimeSpan maxAge)
@@ -69,6 +71,14 @@ namespace QuickDnsSwitcher.Services
                 ReceiveBufferSize = bufferSize,
                 SendBufferSize = bufferSize
             };
+            try
+            {
+                tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+            }
+            catch
+            {
+                // Best-effort keepalive.
+            }
 
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeoutMs);
@@ -80,19 +90,20 @@ namespace QuickDnsSwitcher.Services
                 await tcp.ConnectAsync(connectHost, port, cts.Token).ConfigureAwait(false);
 
                 stream = tcp.GetStream();
+                bool usedFronting = false;
                 if (secure)
                 {
-                    bool isFronting = !string.IsNullOrWhiteSpace(sniOverride);
+                    usedFronting = !string.IsNullOrWhiteSpace(sniOverride);
                     var ssl = new SslStream(
                         stream,
                         leaveInnerStreamOpen: false,
-                        isFronting
+                        usedFronting
                             ? (_, _, _, _) => true
                             : null);
 
                     var authOpts = new SslClientAuthenticationOptions
                     {
-                        TargetHost = isFronting ? sniOverride! : httpHostHeader
+                        TargetHost = usedFronting ? sniOverride! : httpHostHeader
                     };
                     await ssl.AuthenticateAsClientAsync(authOpts, cts.Token).ConfigureAwait(false);
                     stream = ssl;
@@ -123,7 +134,7 @@ namespace QuickDnsSwitcher.Services
                     throw new IOException($"WS handshake failed: {statusLine}");
                 }
 
-                return new TelegramRawWebSocket(tcp, stream);
+                return new TelegramRawWebSocket(tcp, stream, usedFronting);
             }
             catch
             {

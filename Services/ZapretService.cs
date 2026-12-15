@@ -104,7 +104,8 @@ namespace QuickDnsSwitcher.Services
             string batContent,
             ZapretGameFilterConfig gameFilter,
             ZapretYoutubeWsMode youtubeWsMode,
-            bool forWindowsService)
+            bool forWindowsService,
+            string? zapretDir = null)
         {
             if (string.IsNullOrWhiteSpace(batContent))
             {
@@ -127,10 +128,10 @@ namespace QuickDnsSwitcher.Services
             (string ytOptions, string ytProfile) = GetYoutubeWsExpansion(youtubeWsMode);
 
             var argsParts = new List<string>();
-            if (forWindowsService)
-            {
-                argsParts.Add("--chdir");
-            }
+            bool isV2 = true;
+            string binReplacement = @".\";
+            string listsReplacement = @"..\lists\";
+            string luaReplacement = @"..\lua\";
 
             int capture = 0;
             string[] lines = batContent.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
@@ -153,19 +154,34 @@ namespace QuickDnsSwitcher.Services
                         continue;
                     }
 
-                    int winwsIdx = line.IndexOf("winws2.exe\"", StringComparison.OrdinalIgnoreCase);
-                    if (winwsIdx < 0)
+                    string? matchedToken = null;
+                    foreach (string candidateToken in new[] { "winws2.exe\"", "winws2.exe", "winws.exe\"", "winws.exe" })
                     {
-                        winwsIdx = line.IndexOf("winws2.exe", StringComparison.OrdinalIgnoreCase);
-                        if (winwsIdx < 0)
+                        int idx = line.IndexOf(candidateToken, StringComparison.OrdinalIgnoreCase);
+                        if (idx >= 0)
                         {
-                            continue;
+                            matchedToken = candidateToken;
+                            isV2 = candidateToken.StartsWith("winws2", StringComparison.OrdinalIgnoreCase);
+                            line = line.Substring(idx + candidateToken.Length).Trim();
+                            break;
                         }
-                        line = line.Substring(winwsIdx + "winws2.exe".Length).Trim();
                     }
-                    else
+
+                    if (matchedToken == null)
                     {
-                        line = line.Substring(winwsIdx + "winws2.exe\"".Length).Trim();
+                        continue;
+                    }
+
+                    if (isV2 && forWindowsService)
+                    {
+                        argsParts.Add("--chdir");
+                    }
+                    else if (!isV2 && !string.IsNullOrWhiteSpace(zapretDir))
+                    {
+                        string fullRoot = Path.GetFullPath(zapretDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                        binReplacement = Path.Combine(fullRoot, "bin") + Path.DirectorySeparatorChar;
+                        listsReplacement = Path.Combine(fullRoot, "lists") + Path.DirectorySeparatorChar;
+                        luaReplacement = Path.Combine(fullRoot, "lua") + Path.DirectorySeparatorChar;
                     }
 
                     capture = 1;
@@ -192,9 +208,9 @@ namespace QuickDnsSwitcher.Services
                         continue;
                     }
 
-                    string expanded = ReplaceTokenIgnoreCase(line, "%BIN%", @".\");
-                    expanded = ReplaceTokenIgnoreCase(expanded, "%LISTS%", @"..\lists\");
-                    expanded = ReplaceTokenIgnoreCase(expanded, "%LUA%", @"..\lua\");
+                    string expanded = ReplaceTokenIgnoreCase(line, "%BIN%", binReplacement);
+                    expanded = ReplaceTokenIgnoreCase(expanded, "%LISTS%", listsReplacement);
+                    expanded = ReplaceTokenIgnoreCase(expanded, "%LUA%", luaReplacement);
                     expanded = ReplaceTokenIgnoreCase(expanded, "%GameFilterTCP%", gfTcp);
                     expanded = ReplaceTokenIgnoreCase(expanded, "%GameFilterUDP%", gfUdp);
                     expanded = ReplaceTokenIgnoreCase(expanded, "%GameFilter%", gfLegacy);
@@ -216,7 +232,7 @@ namespace QuickDnsSwitcher.Services
 
             if (capture != 2)
             {
-                throw new InvalidOperationException("Не удалось разобрать команду winws2.exe из файла стратегии.");
+                throw new InvalidOperationException("Не удалось разобрать команду winws2.exe / winws.exe из файла стратегии.");
             }
 
             return string.Join(" ", argsParts);
@@ -752,6 +768,7 @@ namespace QuickDnsSwitcher.Services
             var status = new ZapretRuntimeStatus
             {
                 IsInstalled = isInstalled,
+                ZapretMajorVersion = isInstalled ? ZapretBundleService.GetZapretMajorVersion(activeDir) : 0,
                 ActiveDirectory = activeDir,
                 DetectedExternalDirectory = externalDir,
                 LocalVersion = isInstalled ? ZapretBundleService.GetLocalVersion(activeDir) : string.Empty,
@@ -770,16 +787,20 @@ namespace QuickDnsSwitcher.Services
                 // Ignore registry error.
             }
 
-            var winwsProcs = Process.GetProcessesByName("winws2");
+            var allWinws = new List<Process>();
+            allWinws.AddRange(Process.GetProcessesByName("winws2"));
+            allWinws.AddRange(Process.GetProcessesByName("winws"));
             try
             {
-                if (winwsProcs.Length > 0)
+                if (allWinws.Count > 0)
                 {
+                    var activeProc = allWinws[0];
                     status.IsWinwsRunning = true;
-                    status.RunningWinwsPid = winwsProcs[0].Id;
+                    status.RunningWinwsPid = activeProc.Id;
+                    status.RunningWinwsName = activeProc.ProcessName + ".exe";
                     try
                     {
-                        status.RunningWinwsPath = winwsProcs[0].MainModule?.FileName;
+                        status.RunningWinwsPath = activeProc.MainModule?.FileName;
                     }
                     catch
                     {
@@ -787,12 +808,12 @@ namespace QuickDnsSwitcher.Services
                     }
 
                     int? managed = ManagedProcessId;
-                    status.IsManagedProcessRunning = managed.HasValue && winwsProcs.Any(p => p.Id == managed.Value);
+                    status.IsManagedProcessRunning = managed.HasValue && allWinws.Any(p => p.Id == managed.Value);
                 }
             }
             finally
             {
-                foreach (var p in winwsProcs)
+                foreach (var p in allWinws)
                 {
                     p.Dispose();
                 }
@@ -862,9 +883,10 @@ namespace QuickDnsSwitcher.Services
                 return (false, "Служба Windows «zapret» уже запущена. Удалите/остановите службу или нажмите «Переустановить службу» с выбранной стратегией.");
             }
 
-            if (Process.GetProcessesByName("winws2").Length > 0)
+            if (Process.GetProcessesByName("winws2").Length > 0 ||
+                Process.GetProcessesByName("winws").Length > 0)
             {
-                return (false, "Процесс winws2.exe уже запущен. Сначала остановите его.");
+                return (false, "Процесс winws2.exe / winws.exe уже запущен. Сначала остановите его.");
             }
 
             string strategyPath = Path.Combine(zapretDir, strategyFileName);
@@ -877,10 +899,15 @@ namespace QuickDnsSwitcher.Services
             var gf = GetGameFilterConfig(zapretDir);
             var yt = GetYoutubeWsMode(zapretDir);
             string batText = await File.ReadAllTextAsync(strategyPath, Encoding.UTF8).ConfigureAwait(false);
-            string args = ParseStrategyArguments(batText, gf, yt, forWindowsService: false);
+            string args = ParseStrategyArguments(batText, gf, yt, forWindowsService: false, zapretDir: zapretDir);
 
             string binDir = Path.Combine(zapretDir, "bin");
-            string winwsExe = Path.Combine(binDir, "winws2.exe");
+            string? winwsExe = ZapretBundleService.GetWinwsExecutablePath(zapretDir);
+            if (string.IsNullOrWhiteSpace(winwsExe))
+            {
+                return (false, "Не найден исполняемый файл winws2.exe или winws.exe в папке bin.");
+            }
+            string winwsExeName = Path.GetFileName(winwsExe);
 
             try
             {
@@ -922,7 +949,7 @@ namespace QuickDnsSwitcher.Services
                 var proc = Process.Start(psi);
                 if (proc == null)
                 {
-                    return (false, "Не удалось запустить winws2.exe.");
+                    return (false, $"Не удалось запустить {winwsExeName}.");
                 }
 
                 await Task.Delay(500).ConfigureAwait(false);
@@ -930,7 +957,7 @@ namespace QuickDnsSwitcher.Services
                 {
                     int code = proc.ExitCode;
                     proc.Dispose();
-                    return (false, $"winws2.exe завершился сразу после запуска (код {code}). Проверьте диагностику.");
+                    return (false, $"{winwsExeName} завершился сразу после запуска (код {code}). Проверьте диагностику.");
                 }
 
                 _managedProcess?.Dispose();
@@ -972,14 +999,14 @@ namespace QuickDnsSwitcher.Services
             if (Process.GetProcessesByName("winws2").Length == 0 &&
                 Process.GetProcessesByName("winws").Length == 0)
             {
-                return (true, "Процесс winws2.exe не запущен.");
+                return (true, "Процесс winws2.exe / winws.exe не запущен.");
             }
 
             string errFile = NetworkDnsService.CreateTempErrorFilePath();
             string script = BuildStopStandaloneProcessScript(errFile);
             var (ok, err) = await NetworkDnsService.RunElevatedPowerShellAsync(script, errFile).ConfigureAwait(false);
             return ok
-                ? (true, "Процесс winws2.exe остановлен.")
+                ? (true, "Процесс Zapret остановлен.")
                 : (false, err);
         }
 
@@ -1000,9 +1027,13 @@ namespace QuickDnsSwitcher.Services
             var gf = GetGameFilterConfig(zapretDir);
             var yt = GetYoutubeWsMode(zapretDir);
             string batText = await File.ReadAllTextAsync(strategyPath, Encoding.UTF8).ConfigureAwait(false);
-            string args = ParseStrategyArguments(batText, gf, yt, forWindowsService: true);
+            string args = ParseStrategyArguments(batText, gf, yt, forWindowsService: true, zapretDir: zapretDir);
 
-            string winwsExe = Path.Combine(zapretDir, "bin", "winws2.exe");
+            string? winwsExe = ZapretBundleService.GetWinwsExecutablePath(zapretDir);
+            if (string.IsNullOrWhiteSpace(winwsExe))
+            {
+                return (false, "Не найден исполняемый файл winws2.exe или winws.exe в папке bin.");
+            }
             string strategyDisplay = Path.GetFileNameWithoutExtension(strategyFileName);
             string errFile = NetworkDnsService.CreateTempErrorFilePath();
             string script = BuildInstallServiceScript(winwsExe, args, strategyDisplay, errFile);

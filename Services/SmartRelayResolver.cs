@@ -165,6 +165,19 @@ namespace QuickDnsSwitcher.Services
             "159.194.200.33"
         };
 
+        private static readonly IPAddress[] DefaultTelegramEdgeIpv4 =
+        {
+            IPAddress.Parse("149.154.167.220")
+        };
+
+        private static readonly string[] TelegramEdgeSuffixes =
+        {
+            "telegram.org",
+            "t.me",
+            "telegram.me",
+            "telesco.pe"
+        };
+
         private static readonly IPAddress[] CloudflareBootstrap =
         {
             IPAddress.Parse("1.1.1.1"),
@@ -180,7 +193,7 @@ namespace QuickDnsSwitcher.Services
         private static readonly TimeSpan ReferenceSuccessTtl = TimeSpan.FromSeconds(300);
         private static readonly TimeSpan ReferenceFailureTtl = TimeSpan.FromSeconds(30);
         private static readonly TimeSpan LivenessAliveTtl = TimeSpan.FromSeconds(600);
-        private static readonly TimeSpan LivenessDeadTtl = TimeSpan.FromSeconds(20);
+        private static readonly TimeSpan LivenessDeadTtl = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan FreshAnswerTtl = TimeSpan.FromSeconds(120);
         private static readonly TimeSpan StaleAnswerLimit = TimeSpan.FromSeconds(3600);
         private static readonly TimeSpan PreferenceGrace = TimeSpan.FromMilliseconds(300);
@@ -221,6 +234,7 @@ namespace QuickDnsSwitcher.Services
 
         private SplitUpstreamMode _mode = SplitUpstreamMode.AutoPool;
         private List<DnsProfile> _providers = new List<DnsProfile>();
+        private List<IPAddress> _telegramEdgeCandidates = DefaultTelegramEdgeIpv4.ToList();
         private long _configVersion = 1;
         private long _networkGeneration = 1;
         private bool _disposed;
@@ -282,6 +296,69 @@ namespace QuickDnsSwitcher.Services
             _referenceCache.Clear();
             _livenessCache.Clear();
             _circuitBreaker.Clear();
+        }
+
+        public void SetTelegramEdgeCandidates(IEnumerable<IPAddress>? extraIps)
+        {
+            var merged = new List<IPAddress>();
+            var seen = new HashSet<IPAddress>();
+
+            if (extraIps != null)
+            {
+                foreach (var ip in extraIps)
+                {
+                    if (ip != null &&
+                        ip.AddressFamily == AddressFamily.InterNetwork &&
+                        !IsBlockedOrStubIpv4(ip) &&
+                        seen.Add(ip))
+                    {
+                        merged.Add(ip);
+                    }
+                }
+            }
+
+            foreach (var ip in DefaultTelegramEdgeIpv4)
+            {
+                if (seen.Add(ip))
+                {
+                    merged.Add(ip);
+                }
+            }
+
+            lock (_configSync)
+            {
+                _telegramEdgeCandidates = merged;
+                Interlocked.Increment(ref _configVersion);
+                _answerCache.Clear();
+            }
+        }
+
+        internal static bool IsTelegramEdgeCompatibleDomain(string? domain)
+        {
+            if (string.IsNullOrWhiteSpace(domain))
+            {
+                return false;
+            }
+
+            string norm = domain.Trim().Trim('.').ToLowerInvariant();
+            foreach (string suffix in TelegramEdgeSuffixes)
+            {
+                if (norm.Equals(suffix, StringComparison.Ordinal) ||
+                    norm.EndsWith("." + suffix, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private List<IPAddress> GetTelegramEdgeCandidatesSnapshot()
+        {
+            lock (_configSync)
+            {
+                return _telegramEdgeCandidates.ToList();
+            }
         }
 
         public void InvalidateNetworkCaches()
@@ -522,6 +599,36 @@ namespace QuickDnsSwitcher.Services
             return resolved;
         }
 
+        private async Task<CachedAnswer?> TryResolveTelegramEdgeFallbackAsync(
+            string domainLower,
+            long cfgVer,
+            long netGen,
+            CancellationToken ct)
+        {
+            if (!IsTelegramEdgeCompatibleDomain(domainLower))
+            {
+                return null;
+            }
+
+            var candidates = GetTelegramEdgeCandidatesSnapshot();
+            if (candidates.Count == 0)
+            {
+                return null;
+            }
+
+            var alive = await FilterAlive443Async(candidates, ct).ConfigureAwait(false);
+            var selected = alive.Count > 0 ? alive : candidates.Take(1).ToList();
+
+            return new CachedAnswer(
+                selected,
+                null,
+                "Telegram Edge",
+                RelayVerdict.Substituted,
+                DateTime.UtcNow,
+                netGen,
+                cfgVer);
+        }
+
         private async Task<CachedAnswer?> ResolveARecordAsync(
             string domainLower,
             byte[] rawQuery,
@@ -531,6 +638,9 @@ namespace QuickDnsSwitcher.Services
             List<DnsProfile> providers,
             CancellationToken ct)
         {
+            bool isTelegramEdge = IsTelegramEdgeCompatibleDomain(domainLower);
+            bool requireTcp443 = VerifyTcp443Liveness || isTelegramEdge;
+
             if (mode == SplitUpstreamMode.SingleProfile)
             {
                 var p = providers[0];
@@ -538,7 +648,9 @@ namespace QuickDnsSwitcher.Services
                 if (!ok || reply == null)
                 {
                     _circuitBreaker.RecordFailure(p.Id, DateTime.UtcNow, err ?? "Ошибка");
-                    return null;
+                    return isTelegramEdge
+                        ? await TryResolveTelegramEdgeFallbackAsync(domainLower, cfgVer, netGen, ct).ConfigureAwait(false)
+                        : null;
                 }
 
                 var rawIps = DnsWireClient.ParseIpv4Addresses(reply);
@@ -549,10 +661,12 @@ namespace QuickDnsSwitcher.Services
                 if (filtered.Count == 0)
                 {
                     _circuitBreaker.RecordFailure(p.Id, DateTime.UtcNow, "Заглушка / блок");
-                    return null;
+                    return isTelegramEdge
+                        ? await TryResolveTelegramEdgeFallbackAsync(domainLower, cfgVer, netGen, ct).ConfigureAwait(false)
+                        : null;
                 }
 
-                if (VerifyTcp443Liveness)
+                if (requireTcp443)
                 {
                     var alive = await FilterAlive443Async(filtered, ct).ConfigureAwait(false);
                     if (alive.Count > 0)
@@ -562,7 +676,9 @@ namespace QuickDnsSwitcher.Services
                     else
                     {
                         _circuitBreaker.RecordFailure(p.Id, DateTime.UtcNow, "Нет TCP:443");
-                        return null;
+                        return isTelegramEdge
+                            ? await TryResolveTelegramEdgeFallbackAsync(domainLower, cfgVer, netGen, ct).ConfigureAwait(false)
+                            : null;
                     }
                 }
 
@@ -671,7 +787,7 @@ namespace QuickDnsSwitcher.Services
                     continue;
                 }
 
-                if (VerifyTcp443Liveness)
+                if (requireTcp443)
                 {
                     var alive = await FilterAlive443Async(candidate.AllUsableAddresses, ct).ConfigureAwait(false);
                     if (alive.Count == 0)
@@ -706,7 +822,9 @@ namespace QuickDnsSwitcher.Services
 
             if (completed.Count == 0)
             {
-                return null;
+                return isTelegramEdge
+                    ? await TryResolveTelegramEdgeFallbackAsync(domainLower, cfgVer, netGen, ct).ConfigureAwait(false)
+                    : null;
             }
 
             var winner = completed
@@ -819,7 +937,7 @@ namespace QuickDnsSwitcher.Services
                     NoDelay = true
                 };
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                linked.CancelAfter(1200);
+                linked.CancelAfter(2000);
                 await socket.ConnectAsync(new IPEndPoint(ip, 443), linked.Token).ConfigureAwait(false);
                 alive = true;
             }
@@ -1059,8 +1177,37 @@ namespace QuickDnsSwitcher.Services
                         DnsTestState.Warning);
                 }
 
+                string codeTag = statusCode > 0 ? $"HTTP {statusCode}" : "TLS OK";
+
+                bool isTelegramEdgeHit = IsTelegramEdgeCompatibleDomain(host) &&
+                                         GetTelegramEdgeCandidatesSnapshot().Any(e => e.Equals(targetIp)) &&
+                                         !refIps.Any(r => r.Equals(targetIp));
+                if (isTelegramEdgeHit)
+                {
+                    return new ServiceDiagnosticResult(
+                        svc.Id,
+                        svc.Name,
+                        host,
+                        true,
+                        $"OK · {(int)sw.ElapsedMilliseconds}ms",
+                        $"{host} -> {ipStr} ({codeTag}, Telegram Edge)",
+                        DnsTestState.Good);
+                }
+
                 if (verdict == RelayVerdict.Passthrough)
                 {
+                    if (svc.IsDpiBypassService)
+                    {
+                        return new ServiceDiagnosticResult(
+                            svc.Id,
+                            svc.Name,
+                            host,
+                            true,
+                            $"OK · {(int)sw.ElapsedMilliseconds}ms",
+                            $"{host} -> {ipStr} ({codeTag}, прямой IP + DPI-обход активен)",
+                            DnsTestState.Good);
+                    }
+
                     return new ServiceDiagnosticResult(
                         svc.Id,
                         svc.Name,
@@ -1071,7 +1218,6 @@ namespace QuickDnsSwitcher.Services
                         DnsTestState.Medium);
                 }
 
-                string codeTag = statusCode > 0 ? $"HTTP {statusCode}" : "TLS OK";
                 return new ServiceDiagnosticResult(
                     svc.Id,
                     svc.Name,
@@ -1087,20 +1233,50 @@ namespace QuickDnsSwitcher.Services
             }
             catch (IOException ex)
             {
+                if (svc.IsDpiBypassService && !IsAnyWinwsRunning())
+                {
+                    return new ServiceDiagnosticResult(svc.Id, svc.Name, host, false, "Нужен Zapret", $"{ipStr}: обрыв TLS ({ex.Message}) — включите Zapret во вкладке Zapret (DPI)", DnsTestState.Warning);
+                }
                 return new ServiceDiagnosticResult(svc.Id, svc.Name, host, false, "Обрыв TLS", $"{ipStr}: {ex.Message}", DnsTestState.Error);
             }
             catch (SocketException ex)
             {
+                if (svc.IsDpiBypassService && !IsAnyWinwsRunning())
+                {
+                    return new ServiceDiagnosticResult(svc.Id, svc.Name, host, false, "Нужен Zapret", $"{ipStr}: нет доступа ({ex.Message}) — включите Zapret во вкладке Zapret (DPI)", DnsTestState.Warning);
+                }
                 return new ServiceDiagnosticResult(svc.Id, svc.Name, host, false, "Нет TCP:443", $"{ipStr}: {ex.Message}", DnsTestState.Error);
             }
             catch (OperationCanceledException)
             {
+                if (svc.IsDpiBypassService && !IsAnyWinwsRunning())
+                {
+                    return new ServiceDiagnosticResult(svc.Id, svc.Name, host, false, "Нужен Zapret", $"{ipStr}: таймаут TLS — включите Zapret во вкладке Zapret (DPI)", DnsTestState.Warning);
+                }
                 return new ServiceDiagnosticResult(svc.Id, svc.Name, host, false, "Таймаут TLS", $"{ipStr}: превышено время ожидания", DnsTestState.Error);
             }
             catch (Exception ex)
             {
                 return new ServiceDiagnosticResult(svc.Id, svc.Name, host, false, "Ошибка", $"{ipStr}: {ex.Message}", DnsTestState.Error);
             }
+        }
+
+        private static bool IsAnyWinwsRunning()
+        {
+            foreach (string name in new[] { "winws2", "winws" })
+            {
+                var procs = Process.GetProcessesByName(name);
+                bool any = procs.Length > 0;
+                foreach (var p in procs)
+                {
+                    p.Dispose();
+                }
+                if (any)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static int ParseHttpStatusCode(string responseHead)

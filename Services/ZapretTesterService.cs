@@ -20,6 +20,10 @@ namespace QuickDnsSwitcher.Services
 DiscordMain           = ""https://discord.com""
 DiscordGateway        = ""https://gateway.discord.gg""
 DiscordCDN            = ""https://cdn.discordapp.com""
+DiscordUpdates        = ""https://updates.discord.com""
+DiscordMedia          = ""https://media.discordapp.net""
+TelegramWeb           = ""https://telegram.org""
+TelegramWebApp        = ""https://web.telegram.org""
 YouTubeWeb            = ""https://www.youtube.com""
 YouTubeShort          = ""https://youtu.be""
 YouTubeImage          = ""https://i.ytimg.com""
@@ -279,6 +283,7 @@ GoogleDNS8888         = ""PING:8.8.8.8""
         {
             string n = target.Name;
             if (n.StartsWith("Discord", StringComparison.OrdinalIgnoreCase)) return "Discord";
+            if (n.StartsWith("Telegram", StringComparison.OrdinalIgnoreCase)) return "Telegram";
             if (n.StartsWith("YouTube", StringComparison.OrdinalIgnoreCase)) return "YouTube";
             if (n.StartsWith("GoogleDNS", StringComparison.OrdinalIgnoreCase) || n.Contains("DNS", StringComparison.OrdinalIgnoreCase)) return "DNS";
             if (n.StartsWith("Google", StringComparison.OrdinalIgnoreCase)) return "Google";
@@ -308,7 +313,11 @@ GoogleDNS8888         = ""PING:8.8.8.8""
 
             var results = new List<ZapretStrategyTestResult>();
             string binDir = Path.Combine(zapretDir, "bin");
-            string winwsExe = Path.Combine(binDir, "winws2.exe");
+            string? winwsExe = ZapretBundleService.GetWinwsExecutablePath(zapretDir);
+            if (string.IsNullOrWhiteSpace(winwsExe))
+            {
+                throw new InvalidOperationException("В папке Zapret не найден bin\\winws2.exe или bin\\winws.exe.");
+            }
 
             try
             {
@@ -324,7 +333,7 @@ GoogleDNS8888         = ""PING:8.8.8.8""
                     try
                     {
                         string batText = await File.ReadAllTextAsync(strat.FullPath, Encoding.UTF8, ct).ConfigureAwait(false);
-                        string args = ZapretService.ParseStrategyArguments(batText, gameFilter, youtubeWsMode, forWindowsService: false);
+                        string args = ZapretService.ParseStrategyArguments(batText, gameFilter, youtubeWsMode, forWindowsService: false, zapretDir: zapretDir);
 
                         testProc = Process.Start(new ProcessStartInfo
                         {

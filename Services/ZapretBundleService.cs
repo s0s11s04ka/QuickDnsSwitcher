@@ -48,29 +48,71 @@ namespace QuickDnsSwitcher.Services
             return client;
         }
 
-        public static bool IsValidZapretDirectory(string? dir)
+        public static int GetZapretMajorVersion(string? dir)
         {
             if (string.IsNullOrWhiteSpace(dir))
             {
-                return false;
+                return 0;
             }
 
             try
             {
                 if (!Directory.Exists(dir))
                 {
-                    return false;
+                    return 0;
+                }
+
+                string listsDir = Path.Combine(dir, "lists");
+                if (!Directory.Exists(listsDir))
+                {
+                    return 0;
                 }
 
                 string winws2 = Path.Combine(dir, "bin", "winws2.exe");
-                string listsDir = Path.Combine(dir, "lists");
                 string luaDir = Path.Combine(dir, "lua");
-                if (!File.Exists(winws2) || !Directory.Exists(listsDir) || !Directory.Exists(luaDir))
+                if (File.Exists(winws2) && Directory.Exists(luaDir))
                 {
-                    return false;
+                    return 2;
                 }
 
-                return Directory.EnumerateFiles(dir, "*.bat", SearchOption.TopDirectoryOnly)
+                string winws1 = Path.Combine(dir, "bin", "winws.exe");
+                if (File.Exists(winws1))
+                {
+                    return 1;
+                }
+
+                return 0;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        public static string? GetWinwsExecutablePath(string? dir)
+        {
+            int major = GetZapretMajorVersion(dir);
+            if (major == 2)
+            {
+                return Path.Combine(dir!, "bin", "winws2.exe");
+            }
+            if (major == 1)
+            {
+                return Path.Combine(dir!, "bin", "winws.exe");
+            }
+            return null;
+        }
+
+        public static bool IsValidZapretDirectory(string? dir)
+        {
+            if (GetZapretMajorVersion(dir) == 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                return Directory.EnumerateFiles(dir!, "*.bat", SearchOption.TopDirectoryOnly)
                     .Any(f => !Path.GetFileName(f).StartsWith("service", StringComparison.OrdinalIgnoreCase));
             }
             catch
@@ -159,33 +201,36 @@ namespace QuickDnsSwitcher.Services
                 // Ignore registry failure.
             }
 
-            // 2. Running winws2.exe process
-            try
+            // 2. Running winws2.exe or winws.exe process
+            foreach (string procName in new[] { "winws2", "winws" })
             {
-                foreach (var proc in Process.GetProcessesByName("winws2"))
+                try
                 {
-                    try
+                    foreach (var proc in Process.GetProcessesByName(procName))
                     {
-                        string? exePath = proc.MainModule?.FileName;
-                        string? candidate = GetZapretRootFromWinwsPath(exePath);
-                        if (candidate != null && !PathsEqual(candidate, normalizedExclude))
+                        try
                         {
-                            return candidate;
+                            string? exePath = proc.MainModule?.FileName;
+                            string? candidate = GetZapretRootFromWinwsPath(exePath);
+                            if (candidate != null && !PathsEqual(candidate, normalizedExclude))
+                            {
+                                return candidate;
+                            }
+                        }
+                        catch
+                        {
+                            // Process elevated while app isn't - ignore MainModule access denied.
+                        }
+                        finally
+                        {
+                            proc.Dispose();
                         }
                     }
-                    catch
-                    {
-                        // Process elevated while app isn't - ignore MainModule access denied.
-                    }
-                    finally
-                    {
-                        proc.Dispose();
-                    }
                 }
-            }
-            catch
-            {
-                // Ignore process enumeration error.
+                catch
+                {
+                    // Ignore process enumeration error.
+                }
             }
 
             return null;
@@ -535,6 +580,7 @@ namespace QuickDnsSwitcher.Services
             // Only strip top folder if archive actually wraps Flowseal root inside a folder
             bool looksLikeWrappedRoot = fileEntries.Any(e =>
                 e.FullName.Replace('\\', '/').Equals($"{candidate}/bin/winws2.exe", StringComparison.OrdinalIgnoreCase) ||
+                e.FullName.Replace('\\', '/').Equals($"{candidate}/bin/winws.exe", StringComparison.OrdinalIgnoreCase) ||
                 e.FullName.Replace('\\', '/').Equals($"{candidate}/service.bat", StringComparison.OrdinalIgnoreCase));
 
             return looksLikeWrappedRoot ? candidate + Path.DirectorySeparatorChar : null;

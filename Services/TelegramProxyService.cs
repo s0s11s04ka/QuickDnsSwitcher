@@ -57,13 +57,16 @@ namespace QuickDnsSwitcher.Services
         }
 
         private readonly object _lifecycleLock = new object();
+        private readonly object _cfDomainsLock = new object();
         private readonly ConcurrentQueue<TelegramProxyLogEntry> _logs = new ConcurrentQueue<TelegramProxyLogEntry>();
         private readonly ConcurrentDictionary<(int Dc, bool IsMedia, bool IsTestDc), ConcurrentQueue<TelegramRawWebSocket>> _wsPool = new();
+        private readonly ConcurrentDictionary<int, ConcurrentQueue<TelegramRawWebSocket>> _cfWsPool = new();
         private readonly ConcurrentDictionary<(int Dc, bool IsMedia, bool IsTestDc), int> _refillingKeys = new();
+        private readonly ConcurrentDictionary<int, int> _refillingCfDcs = new();
         private readonly ConcurrentDictionary<(int Dc, bool IsMedia, bool IsTestDc), (int Failures, DateTime RetryAfterUtc)> _poolBackoff = new();
+        private readonly ConcurrentDictionary<int, (int Failures, DateTime RetryAfterUtc)> _cfPoolBackoff = new();
         private readonly ConcurrentDictionary<(string Host, bool UseTls), DateTime> _cfCooldownUntil = new();
         private readonly ConcurrentDictionary<string, (int Failures, DateTime RetryAfterUtc)> _tcpBackoff = new();
-        private readonly ConcurrentDictionary<string, bool> _cfDomainOrderCache = new();
 
         private TcpListener? _listener;
         private CancellationTokenSource? _cts;
@@ -73,7 +76,6 @@ namespace QuickDnsSwitcher.Services
         private Dictionary<int, string> _dcRedirects = new Dictionary<int, string>();
         private List<string> _cfDomains = new List<string>();
         private volatile bool _preferFrontingFirst;
-        private volatile bool _preferCfTlsFirst = true;
 
         private long _activeConnections;
         private long _totalConnections;
@@ -239,7 +241,10 @@ namespace QuickDnsSwitcher.Services
                 string hex = EnsureValidSecretHex(settings);
                 _secret16 = Convert.FromHexString(hex);
                 _dcRedirects = ParseDcRedirects(settings.DcRedirects);
-                _cfDomains = BuildCfDomainsList(settings.CustomCfDomains);
+                lock (_cfDomainsLock)
+                {
+                    _cfDomains = BuildCfDomainsList(settings.CustomCfDomains);
+                }
                 _activeSettings = new TelegramProxySettings
                 {
                     Enabled = settings.Enabled,
@@ -247,7 +252,7 @@ namespace QuickDnsSwitcher.Services
                     Port = settings.Port,
                     Secret = hex,
                     DcRedirects = settings.DcRedirects,
-                    PoolSize = Math.Clamp(settings.PoolSize, 0, 12),
+                    PoolSize = Math.Clamp(settings.PoolSize, 0, 16),
                     EnableTlsFronting = settings.EnableTlsFronting,
                     FrontingSni = string.IsNullOrWhiteSpace(settings.FrontingSni) ? "sprinthost.ru" : settings.FrontingSni.Trim(),
                     EnableCfFallback = settings.EnableCfFallback,
@@ -319,6 +324,7 @@ namespace QuickDnsSwitcher.Services
         public void ResetRouteCaches()
         {
             _poolBackoff.Clear();
+            _cfPoolBackoff.Clear();
             _cfCooldownUntil.Clear();
             _tcpBackoff.Clear();
             _preferFrontingFirst = false;
@@ -411,6 +417,14 @@ namespace QuickDnsSwitcher.Services
             client.NoDelay = true;
             client.ReceiveBufferSize = SocketBufferSize;
             client.SendBufferSize = SocketBufferSize;
+            try
+            {
+                client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+            }
+            catch
+            {
+                // Best-effort keepalive.
+            }
 
             try
             {
@@ -441,31 +455,39 @@ namespace QuickDnsSwitcher.Services
                     string mediaTag = info.IsMedia ? "m" : string.Empty;
                     string testTag = info.IsTestDc ? "t" : string.Empty;
 
-                    // 1. Try warm direct WS pool or fresh direct WS connect
+                    // 1. Try warm direct WS pool or fresh direct WS connect (only for configured redirect DCs to avoid blocked-IP hangs)
                     TelegramRawWebSocket? ws = await TryAcquireDirectWsAsync(info.Dc, info.IsMedia, info.IsTestDc, ct)
                         .ConfigureAwait(false);
                     if (ws != null)
                     {
                         await using (ws)
                         {
-                            Interlocked.Increment(ref _wsDirectConnections);
-                            AddLog($"DC{info.Dc}{testTag}{mediaTag} -> Direct WS");
+                            if (ws.UsedFronting)
+                            {
+                                Interlocked.Increment(ref _wsFrontingConnections);
+                                AddLog($"DC{info.Dc}{testTag}{mediaTag} -> Fronting WS");
+                            }
+                            else
+                            {
+                                Interlocked.Increment(ref _wsDirectConnections);
+                                AddLog($"DC{info.Dc}{testTag}{mediaTag} -> Direct WS");
+                            }
                             await ws.SendBinaryAsync(relayInit, ct).ConfigureAwait(false);
                             await BridgeWsAsync(clientStream, ws, crypto, splitter, ct).ConfigureAwait(false);
                             return;
                         }
                     }
 
-                    // 2. Fallback: Cloudflare proxied WebSocket (if enabled)
+                    // 2. Fallback: Warm CF WS pool or parallel CF wave racing (used directly for non-redirected DCs like DC1/DC3/DC5 media)
                     if (_activeSettings.EnableCfFallback && !info.IsTestDc)
                     {
-                        var cfWs = await TryConnectCfWsAsync(info.Dc, ct).ConfigureAwait(false);
+                        var cfWs = await TryAcquireCfWsAsync(info.Dc, ct).ConfigureAwait(false);
                         if (cfWs != null)
                         {
                             await using (cfWs)
                             {
                                 Interlocked.Increment(ref _cfFallbackConnections);
-                                AddLog($"DC{info.Dc}{mediaTag} -> CF WS fallback");
+                                AddLog($"DC{info.Dc}{mediaTag} -> CF WS");
                                 await cfWs.SendBinaryAsync(relayInit, ct).ConfigureAwait(false);
                                 await BridgeWsAsync(clientStream, cfWs, crypto, splitter, ct).ConfigureAwait(false);
                                 return;
@@ -473,7 +495,24 @@ namespace QuickDnsSwitcher.Services
                         }
                     }
 
-                    // 3. Fallback: Direct TCP:443 to Telegram DC IP
+                    // 3. Fallback: Direct TCP:443 (and direct kws{dc} fallback if needed)
+                    if (!_dcRedirects.ContainsKey(info.Dc))
+                    {
+                        var nonRedirectDirect = await TryConnectNonRedirectDirectWsAsync(info.Dc, info.IsMedia, info.IsTestDc, ct)
+                            .ConfigureAwait(false);
+                        if (nonRedirectDirect != null)
+                        {
+                            await using (nonRedirectDirect)
+                            {
+                                Interlocked.Increment(ref _wsDirectConnections);
+                                AddLog($"DC{info.Dc}{testTag}{mediaTag} -> Direct kws fallback");
+                                await nonRedirectDirect.SendBinaryAsync(relayInit, ct).ConfigureAwait(false);
+                                await BridgeWsAsync(clientStream, nonRedirectDirect, crypto, splitter, ct).ConfigureAwait(false);
+                                return;
+                            }
+                        }
+                    }
+
                     if (_activeSettings.EnableTcpFallback)
                     {
                         var ipTable = info.IsTestDc ? DcTestIps : DcDefaultIps;
@@ -532,6 +571,17 @@ namespace QuickDnsSwitcher.Services
                     SchedulePoolRefill((kv.Key, isMedia, false), kv.Value, ct);
                 }
             }
+
+            if (_activeSettings.EnableCfFallback)
+            {
+                foreach (int dc in new[] { 1, 3, 5 })
+                {
+                    if (!_dcRedirects.ContainsKey(dc))
+                    {
+                        ScheduleCfPoolRefill(dc, ct);
+                    }
+                }
+            }
         }
 
         private async Task<TelegramRawWebSocket?> TryAcquireDirectWsAsync(
@@ -540,12 +590,18 @@ namespace QuickDnsSwitcher.Services
             bool isTestDc,
             CancellationToken ct)
         {
+            if (!_dcRedirects.TryGetValue(dc, out string? targetIp))
+            {
+                // Avoid multi-second blocked direct-IP timeouts for DC1/DC3/DC5 media:
+                // go straight to the fast CF WS pool / parallel CF wave.
+                return null;
+            }
+
             var key = (dc, isMedia, isTestDc);
             string[] domains = GetWsDomainsForDc(dc, isMedia);
             string wsPath = isTestDc ? "/apiws_test" : "/apiws";
 
-            // Try warm pool first if DC has redirect IP
-            if (_dcRedirects.TryGetValue(dc, out string? targetIp) && _activeSettings.PoolSize > 0)
+            if (_activeSettings.PoolSize > 0)
             {
                 if (_wsPool.TryGetValue(key, out var queue))
                 {
@@ -563,23 +619,27 @@ namespace QuickDnsSwitcher.Services
                 }
 
                 SchedulePoolRefill(key, targetIp, ct);
-                return await ConnectDirectWsCandidateAsync(targetIp, domains, wsPath, ct).ConfigureAwait(false);
             }
 
-            // No explicit redirect for this DC: connect directly to kws{dc}.web.telegram.org (plus default IP if fronting enabled)
-            var directWs = await ConnectDirectWsCandidateAsync(domains[0], domains, wsPath, ct).ConfigureAwait(false);
-            if (directWs != null)
-            {
-                return directWs;
-            }
+            return await ConnectDirectWsCandidateAsync(targetIp, domains, wsPath, ct).ConfigureAwait(false);
+        }
 
+        private async Task<TelegramRawWebSocket?> TryConnectNonRedirectDirectWsAsync(
+            int dc,
+            bool isMedia,
+            bool isTestDc,
+            CancellationToken ct)
+        {
+            string[] domains = GetWsDomainsForDc(dc, isMedia);
+            string wsPath = isTestDc ? "/apiws_test" : "/apiws";
             var ipTable = isTestDc ? DcTestIps : DcDefaultIps;
-            if (ipTable.TryGetValue(dc, out string? defaultIp))
+            if (ipTable.TryGetValue(dc, out string? defaultIp) &&
+                !string.Equals(domains[0], defaultIp, StringComparison.OrdinalIgnoreCase))
             {
                 return await ConnectDirectWsCandidateAsync(defaultIp, domains, wsPath, ct).ConfigureAwait(false);
             }
 
-            return null;
+            return await ConnectDirectWsCandidateAsync(domains[0], domains, wsPath, ct).ConfigureAwait(false);
         }
 
         private void SchedulePoolRefill((int Dc, bool IsMedia, bool IsTestDc) key, string targetIp, CancellationToken ct)
@@ -704,15 +764,11 @@ namespace QuickDnsSwitcher.Services
                             wsPath,
                             secure: true,
                             sniOverride: sni,
-                            timeoutMs: fronting ? 6000 : 7000,
+                            timeoutMs: fronting ? 3500 : 4000,
                             bufferSize: SocketBufferSize,
                             ct: ct).ConfigureAwait(false);
 
                         _preferFrontingFirst = fronting;
-                        if (fronting)
-                        {
-                            Interlocked.Increment(ref _wsFrontingConnections);
-                        }
                         return ws;
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -729,61 +785,261 @@ namespace QuickDnsSwitcher.Services
             return null;
         }
 
-        // ==================== CF & TCP FALLBACKS ====================
+        // ==================== CF WS POOL, PARALLEL WAVES & TCP FALLBACK ====================
+
+        private async Task<TelegramRawWebSocket?> TryAcquireCfWsAsync(int dc, CancellationToken ct)
+        {
+            if (_activeSettings.PoolSize > 0 && _cfWsPool.TryGetValue(dc, out var queue))
+            {
+                while (queue.TryDequeue(out var pooled))
+                {
+                    if (pooled.IsStale(TimeSpan.FromSeconds(90)))
+                    {
+                        _ = pooled.DisposeAsync();
+                        continue;
+                    }
+
+                    Interlocked.Increment(ref _poolHits);
+                    ScheduleCfPoolRefill(dc, ct);
+                    return pooled;
+                }
+            }
+
+            var fresh = await TryConnectCfWsAsync(dc, ct).ConfigureAwait(false);
+            if (_activeSettings.PoolSize > 0 && !_dcRedirects.ContainsKey(dc))
+            {
+                ScheduleCfPoolRefill(dc, ct);
+            }
+            return fresh;
+        }
+
+        private void ScheduleCfPoolRefill(int dc, CancellationToken ct)
+        {
+            if (!_activeSettings.EnableCfFallback || _activeSettings.PoolSize <= 0 || ct.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (_cfPoolBackoff.TryGetValue(dc, out var bo) && DateTime.UtcNow < bo.RetryAfterUtc)
+            {
+                return;
+            }
+
+            if (_refillingCfDcs.TryAdd(dc, 1))
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await RefillCfPoolAsync(dc, ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        _refillingCfDcs.TryRemove(dc, out _);
+                    }
+                }, ct);
+            }
+        }
+
+        private async Task RefillCfPoolAsync(int dc, CancellationToken ct)
+        {
+            var queue = _cfWsPool.GetOrAdd(dc, _ => new ConcurrentQueue<TelegramRawWebSocket>());
+            int maxAgeCheck = queue.Count;
+            for (int i = 0; i < maxAgeCheck; i++)
+            {
+                if (queue.TryDequeue(out var existing))
+                {
+                    if (existing.IsStale(TimeSpan.FromSeconds(90)))
+                    {
+                        await existing.DisposeAsync().ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        queue.Enqueue(existing);
+                    }
+                }
+            }
+
+            int desired = Math.Min(2, _activeSettings.PoolSize);
+            int needed = desired - queue.Count;
+            if (needed <= 0)
+            {
+                return;
+            }
+
+            int added = 0;
+            for (int i = 0; i < needed && !ct.IsCancellationRequested; i++)
+            {
+                var ws = await TryConnectCfWsAsync(dc, ct).ConfigureAwait(false);
+                if (ws != null)
+                {
+                    if (ct.IsCancellationRequested)
+                    {
+                        await ws.DisposeAsync().ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        queue.Enqueue(ws);
+                        added++;
+                    }
+                }
+            }
+
+            if (added > 0)
+            {
+                _cfPoolBackoff.TryRemove(dc, out _);
+            }
+            else
+            {
+                int fails = _cfPoolBackoff.TryGetValue(dc, out var prev) ? prev.Failures + 1 : 1;
+                double delaySec = Math.Min(Math.Pow(2, Math.Min(fails - 1, 7)), 180);
+                _cfPoolBackoff[dc] = (fails, DateTime.UtcNow.AddSeconds(delaySec));
+            }
+        }
 
         private async Task<TelegramRawWebSocket?> TryConnectCfWsAsync(int dc, CancellationToken ct)
         {
-            List<string> domains = _cfDomains;
+            List<string> domains;
+            lock (_cfDomainsLock)
+            {
+                domains = _cfDomains.ToList();
+            }
+
             if (domains.Count == 0)
             {
                 return null;
             }
 
-            bool tlsFirst = _preferCfTlsFirst;
-            foreach (string baseDomain in domains)
+            var tlsWinner = await RaceCfWavesAsync(dc, domains, secure: true, ct).ConfigureAwait(false);
+            if (tlsWinner != null)
             {
-                string fullHost = $"kws{dc}.{baseDomain}";
-                bool[] tlsModes = tlsFirst ? new[] { true, false } : new[] { false, true };
-                foreach (bool useTls in tlsModes)
+                return tlsWinner;
+            }
+
+            // Backup wave on port 80 if ISP throttles TLS SNI to Cloudflare endpoints
+            return await RaceCfWavesAsync(dc, domains.Take(4).ToList(), secure: false, ct).ConfigureAwait(false);
+        }
+
+        private async Task<TelegramRawWebSocket?> RaceCfWavesAsync(
+            int dc,
+            List<string> domains,
+            bool secure,
+            CancellationToken ct)
+        {
+            DateTime now = DateTime.UtcNow;
+            var available = domains
+                .Where(d => !_cfCooldownUntil.TryGetValue((d, secure), out var until) || now >= until)
+                .ToList();
+
+            if (available.Count == 0)
+            {
+                available = domains;
+            }
+
+            const int waveSize = 4;
+            const int maxCandidates = 8;
+            var candidates = available.Take(maxCandidates).ToList();
+
+            using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            overallCts.CancelAfter(6000);
+
+            for (int offset = 0; offset < candidates.Count && !overallCts.IsCancellationRequested; offset += waveSize)
+            {
+                var wave = candidates.Skip(offset).Take(waveSize).ToList();
+                using var waveCts = CancellationTokenSource.CreateLinkedTokenSource(overallCts.Token);
+
+                var pending = wave.Select(d => ConnectSingleCfDomainAsync(dc, d, secure, waveCts.Token)).ToList();
+                TelegramRawWebSocket? winner = null;
+                string? winnerDomain = null;
+
+                while (pending.Count > 0)
                 {
-                    var key = (baseDomain, useTls);
-                    if (_cfCooldownUntil.TryGetValue(key, out var until) && DateTime.UtcNow < until)
-                    {
-                        continue;
-                    }
+                    var finished = await Task.WhenAny(pending).ConfigureAwait(false);
+                    pending.Remove(finished);
 
-                    try
+                    var (baseDomain, ws) = await finished.ConfigureAwait(false);
+                    if (ws != null)
                     {
-                        var ws = await TelegramRawWebSocket.ConnectAsync(
-                            fullHost,
-                            fullHost,
-                            "/apiws",
-                            secure: useTls,
-                            sniOverride: null,
-                            timeoutMs: 5000,
-                            bufferSize: SocketBufferSize,
-                            ct: ct).ConfigureAwait(false);
+                        if (winner == null)
+                        {
+                            winner = ws;
+                            winnerDomain = baseDomain;
+                            waveCts.Cancel();
+                        }
+                        else
+                        {
+                            _ = ws.DisposeAsync();
+                        }
+                    }
+                }
 
-                        _cfCooldownUntil.TryRemove(key, out _);
-                        _preferCfTlsFirst = useTls;
-                        return ws;
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                if (winner != null)
+                {
+                    if (!string.IsNullOrEmpty(winnerDomain))
                     {
-                        throw;
+                        PromoteCfDomain(winnerDomain);
                     }
-                    catch (TimeoutException)
-                    {
-                        _cfCooldownUntil[key] = DateTime.UtcNow + CfCooldown;
-                    }
-                    catch
-                    {
-                        _cfCooldownUntil[key] = DateTime.UtcNow + CfCooldown;
-                    }
+                    return winner;
                 }
             }
 
             return null;
+        }
+
+        private async Task<(string BaseDomain, TelegramRawWebSocket? Ws)> ConnectSingleCfDomainAsync(
+            int dc,
+            string baseDomain,
+            bool secure,
+            CancellationToken ct)
+        {
+            string fullHost = $"kws{dc}.{baseDomain}";
+            var key = (baseDomain, secure);
+            try
+            {
+                var ws = await TelegramRawWebSocket.ConnectAsync(
+                    fullHost,
+                    fullHost,
+                    "/apiws",
+                    secure: secure,
+                    sniOverride: null,
+                    timeoutMs: 2500,
+                    bufferSize: SocketBufferSize,
+                    ct: ct).ConfigureAwait(false);
+
+                _cfCooldownUntil.TryRemove(key, out _);
+                return (baseDomain, ws);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return (baseDomain, null);
+            }
+            catch
+            {
+                _cfCooldownUntil[key] = DateTime.UtcNow + CfCooldown;
+                return (baseDomain, null);
+            }
+        }
+
+        internal void PromoteCfDomain(string winningDomain)
+        {
+            lock (_cfDomainsLock)
+            {
+                int idx = _cfDomains.FindIndex(d => string.Equals(d, winningDomain, StringComparison.OrdinalIgnoreCase));
+                if (idx <= 0)
+                {
+                    return;
+                }
+
+                var updated = new List<string>(_cfDomains.Count) { _cfDomains[idx] };
+                for (int i = 0; i < _cfDomains.Count; i++)
+                {
+                    if (i != idx)
+                    {
+                        updated.Add(_cfDomains[i]);
+                    }
+                }
+                _cfDomains = updated;
+            }
         }
 
         private async Task<bool> TryBridgeDirectTcpAsync(
@@ -1025,6 +1281,16 @@ namespace QuickDnsSwitcher.Services
             }
             _wsPool.Clear();
             _refillingKeys.Clear();
+
+            foreach (var queue in _cfWsPool.Values)
+            {
+                while (queue.TryDequeue(out var ws))
+                {
+                    _ = ws.DisposeAsync();
+                }
+            }
+            _cfWsPool.Clear();
+            _refillingCfDcs.Clear();
         }
 
         private async Task RefreshCfDomainsFromGitHubAsync(CancellationToken ct)
@@ -1050,7 +1316,10 @@ namespace QuickDnsSwitcher.Services
 
                 if (decoded.Count >= 3)
                 {
-                    _cfDomains = decoded;
+                    lock (_cfDomainsLock)
+                    {
+                        _cfDomains = decoded;
+                    }
                 }
             }
             catch
@@ -1106,7 +1375,46 @@ namespace QuickDnsSwitcher.Services
                 };
             }).ToList();
 
-            return (await Task.WhenAll(tasks).ConfigureAwait(false)).OrderBy(r => r.Dc).ToList();
+            var results = (await Task.WhenAll(tasks).ConfigureAwait(false)).OrderBy(r => r.Dc).ToList();
+
+            if (settings.EnableCfFallback)
+            {
+                var cfDomains = BuildCfDomainsList(settings.CustomCfDomains);
+                var cfSw = Stopwatch.StartNew();
+                bool cfOk = false;
+                string cfWinner = string.Empty;
+                var cfProbes = cfDomains.Take(4).Select(async baseDomain =>
+                {
+                    string cfHost = $"kws1.{baseDomain}";
+                    var (ok, _) = await ProbeSingleWsAsync(cfHost, cfHost, null, ct).ConfigureAwait(false);
+                    return (baseDomain, ok);
+                }).ToList();
+
+                foreach (var p in cfProbes)
+                {
+                    var (dom, ok) = await p.ConfigureAwait(false);
+                    if (ok)
+                    {
+                        cfOk = true;
+                        cfWinner = dom;
+                        break;
+                    }
+                }
+                cfSw.Stop();
+
+                results.Add(new TelegramDcProbeResult
+                {
+                    Dc = 1,
+                    Target = cfOk ? cfWinner : "CF Media",
+                    DirectWsOk = cfOk,
+                    DirectWsMs = cfOk ? cfSw.ElapsedMilliseconds : null,
+                    Summary = cfOk
+                        ? $"CF Media (DC1/3/5): OK {cfSw.ElapsedMilliseconds}ms"
+                        : "CF Media (DC1/3/5): ERR"
+                });
+            }
+
+            return results;
         }
 
         private static async Task<(bool Ok, long? Ms)> ProbeSingleWsAsync(

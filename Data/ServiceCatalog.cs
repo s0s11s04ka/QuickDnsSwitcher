@@ -119,6 +119,35 @@ namespace QuickDnsSwitcher.Data
                 },
                 new ServiceGroup
                 {
+                    Id = "google-antigravity",
+                    Name = "Google Antigravity",
+                    Description = "IDE, CLI, App и Cloud Code (daily-cloudcode-pa, aicode, antigravity-pa). При активном Antigravity Bypass его правила сохраняются.",
+                    ProbeDomain = "daily-cloudcode-pa.googleapis.com",
+                    Domains = new List<string>
+                    {
+                        "antigravity.google",
+                        ".antigravity.google",
+                        "antigravity.google.com",
+                        "antigravity-pa.googleapis.com",
+                        "antigravity.googleapis.com",
+                        "antigravity-unleash.goog",
+                        "daily-cloudcode-pa.googleapis.com",
+                        "daily-cloudcode-pa.sandbox.googleapis.com",
+                        "cloudcode-pa.googleapis.com",
+                        "cloudaicompanion.googleapis.com",
+                        "cloudaicompanion.sandbox.googleapis.com",
+                        "optimizationguide-pa.googleapis.com",
+                        "developerprofiles-pa.googleapis.com",
+                        "aicode.googleapis.com",
+                        "aida.googleapis.com",
+                        "aisandbox-pa.googleapis.com",
+                        "geller-pa.googleapis.com",
+                        "aiplatform.googleapis.com",
+                        "s-aiplatform.googleapis.com"
+                    }
+                },
+                new ServiceGroup
+                {
                     Id = "github-copilot",
                     Name = "GitHub Copilot",
                     Description = "Ассистент и прокси Copilot в IDE",
@@ -234,9 +263,40 @@ namespace QuickDnsSwitcher.Data
                 },
                 new ServiceGroup
                 {
+                    Id = "discord",
+                    Name = "Discord (DoH + DPI)",
+                    Description = "Маршрутизация DNS Discord через DoH без утечек IPv6/HTTPS (работает вместе с Zapret)",
+                    ProbeDomain = "discord.com",
+                    IsDpiBypassService = true,
+                    Domains = new List<string>
+                    {
+                        "discord.com",
+                        ".discord.com",
+                        "discord.gg",
+                        ".discord.gg",
+                        "discordapp.com",
+                        ".discordapp.com",
+                        "discordapp.net",
+                        ".discordapp.net",
+                        "discord.media",
+                        ".discord.media",
+                        "discordcdn.com",
+                        ".discordcdn.com",
+                        "discordstatus.com",
+                        ".discordstatus.com",
+                        "discord.gift",
+                        ".discord.gift",
+                        "discord.co",
+                        ".discord.co",
+                        "discord.app",
+                        ".discord.app"
+                    }
+                },
+                new ServiceGroup
+                {
                     Id = "telegram-web",
                     Name = "Telegram (веб и t.me)",
-                    Description = "Ссылки t.me, web.telegram.org, telegra.ph и загрузка Telegram Desktop",
+                    Description = "Ссылки t.me, web.telegram.org, telegram.org, telesco.pe (авто-резерв Telegram Edge) и tdesktop.com",
                     ProbeDomain = "telegram.org",
                     Domains = new List<string>
                     {
@@ -252,6 +312,33 @@ namespace QuickDnsSwitcher.Data
                         ".telesco.pe",
                         "tdesktop.com",
                         ".tdesktop.com"
+                    }
+                },
+                new ServiceGroup
+                {
+                    Id = "youtube",
+                    Name = "YouTube (DoH + DPI)",
+                    Description = "Маршрутизация DNS YouTube, googlevideo и ytimg через DoH без утечек IPv6/HTTPS (для работы нужен Zapret)",
+                    ProbeDomain = "www.youtube.com",
+                    IsDpiBypassService = true,
+                    Domains = new List<string>
+                    {
+                        "youtube.com",
+                        ".youtube.com",
+                        "youtu.be",
+                        ".youtu.be",
+                        "googlevideo.com",
+                        ".googlevideo.com",
+                        "ytimg.com",
+                        ".ytimg.com",
+                        "ggpht.com",
+                        ".ggpht.com",
+                        "youtube-nocookie.com",
+                        ".youtube-nocookie.com",
+                        "yt.be",
+                        ".yt.be",
+                        "youtubei.googleapis.com",
+                        "jnn-pa.googleapis.com"
                     }
                 }
             };

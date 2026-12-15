@@ -76,10 +76,9 @@ jobs:
           - **QuickDnsSwitcher.exe** (~70 MB) — автономная portable-сборка для Windows 10/11 x64 (.NET 8 уже встроен, ничего устанавливать не нужно).
 
           ### Что нового в $($env:GITHUB_REF_NAME)
-          - **Единый центр управления: Split-DNS + Zapret (DPI) + Telegram Proxy** — главный акцент на выборочном обходе и разделении трафика без лишних фоновых программ.
-          - **Полная интеграция `Flowseal/zapret-discord-youtube` v2.0.0 (`winws2.exe`)** — скачивание и обновление пакета с GitHub (с проверкой SHA-256) или подключение существующей папки, все стратегии, фоновый режим и служба Windows (`zapret` / `WinDivert`), Game Filter, IPSet Filter, YouTube WS, Active Fakes, обновление `ipset`/`hosts`, редактор списков, диагностика и автоподбор стратегий с детальной расшифровкой по каждому узлу.
-          - **Встроенный нативный C# Telegram Proxy (`MTProto → WebSocket`)** — быстрая замена `tgwsproxy` без Python и сторонних окон: пул WS-соединений (`kws*.web.telegram.org`), TLS SNI Fronting, CF/TCP fallback, подключение в Telegram Desktop в 1 клик (`tg://proxy?...`) и пресет `Telegram (веб и t.me)` в Split-DNS.
-          - **Улучшенный UI и трей** — исправлено отображение выпадающих списков (`DarkComboBoxStyle`), добавлено управление Zapret и Telegram Proxy прямо из системного трея.
+          - **Ускорение Telegram Proxy и починка загрузки картинок/медиа** — мгновенный пропуск недоступных прямых IP для DC1/DC3/DC5, тёплый пул Cloudflare WebSocket, параллельная гонка CF-доменов волнами по 4 с продвижением быстрого домена (`PromoteCfDomain`) и резервом на 80 порт, TCP `KeepAlive`, точный учёт `UsedFronting` и проверка CF Media в диагностике.
+          - **Поддержка Zapret v1 (`winws.exe`) и v2 (`winws2.exe`)** — распознавание и запуск обоих движков (фоновый режим и служба Windows), корректный парсинг `.bat`-стратегий v1 без `--chdir`, диагностика `WinDivert` для обеих версий и дополнительные цели автоподбора (`DiscordUpdates`, `DiscordMedia`, `TelegramWeb`, `TelegramWebApp`).
+          - **Новые группы Split-DNS и Telegram Edge fallback** — добавлены пресеты **`Google Antigravity`** (полный набор рабочих эндпоинтов), **`Discord (DoH + DPI)`** и **`YouTube (DoH + DPI)`** с подсказкой `"Нужен Zapret"`, а также fallback на рабочий Telegram Edge (`149.154.167.220` + адреса из `DcRedirects`) для `t.me`/`telegram.org` и ускоренный сброс мёртвых кешей TCP:443.
 
           ### Контрольная сумма (SHA256)
           ``````

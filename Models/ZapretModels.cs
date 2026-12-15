@@ -88,6 +88,7 @@ namespace QuickDnsSwitcher.Models
     public sealed class ZapretRuntimeStatus
     {
         public bool IsInstalled { get; set; }
+        public int ZapretMajorVersion { get; set; }
         public string ActiveDirectory { get; set; } = string.Empty;
         public string? DetectedExternalDirectory { get; set; }
         public string LocalVersion { get; set; } = string.Empty;
@@ -98,6 +99,7 @@ namespace QuickDnsSwitcher.Models
         public bool IsWinwsRunning { get; set; }
         public int? RunningWinwsPid { get; set; }
         public string? RunningWinwsPath { get; set; }
+        public string RunningWinwsName { get; set; } = string.Empty;
         public bool IsManagedProcessRunning { get; set; }
 
         public bool IsServiceRunning => ZapretServiceState == ZapretServiceState.Running;
@@ -127,9 +129,10 @@ namespace QuickDnsSwitcher.Models
 
                 if (IsWinwsRunning)
                 {
+                    string procLabel = string.IsNullOrWhiteSpace(RunningWinwsName) ? "winws2.exe" : RunningWinwsName;
                     return IsManagedProcessRunning
                         ? $"Фоновый процесс · PID {RunningWinwsPid}"
-                        : $"Внешний winws2.exe · PID {RunningWinwsPid}";
+                        : $"Внешний {procLabel} · PID {RunningWinwsPid}";
                 }
 
                 return ZapretServiceState == ZapretServiceState.Stopped

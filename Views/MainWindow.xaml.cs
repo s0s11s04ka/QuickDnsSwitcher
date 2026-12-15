@@ -1289,6 +1289,21 @@ namespace QuickDnsSwitcher.Views
                 split.SuppressIpv6AndHttpsRecords,
                 split.VerifyTcp443Liveness,
                 split.PreferSubstitutedOverPassthrough);
+            SyncTelegramEdgeCandidatesToRelay();
+        }
+
+        private void SyncTelegramEdgeCandidatesToRelay()
+        {
+            var redirects = TelegramProxyService.ParseDcRedirects(_vm.Settings.TelegramProxy?.DcRedirects);
+            var ips = new List<System.Net.IPAddress>();
+            foreach (string rawIp in redirects.Values)
+            {
+                if (System.Net.IPAddress.TryParse(rawIp, out var ip))
+                {
+                    ips.Add(ip);
+                }
+            }
+            _relayResolver.SetTelegramEdgeCandidates(ips);
         }
 
         private void PersistSplitControlsToSettings(bool validateCustomDomains)
@@ -3009,6 +3024,7 @@ namespace QuickDnsSwitcher.Views
                 if (_telegramProxy.Start(_vm.Settings.TelegramProxy))
                 {
                     _vm.Settings.TelegramProxy.Enabled = true;
+                    SyncTelegramEdgeCandidatesToRelay();
                     ProfileStorageService.Save(_vm.Settings);
                     UpdateActiveDnsState();
                     SetStatus($"Telegram Proxy запущен на {_vm.Settings.TelegramProxy.ListenHost}:{_vm.Settings.TelegramProxy.Port}");
@@ -3028,6 +3044,7 @@ namespace QuickDnsSwitcher.Views
                 return;
             }
 
+            SyncTelegramEdgeCandidatesToRelay();
             if (_telegramProxy.IsRunning)
             {
                 if (_telegramProxy.Start(_vm.Settings.TelegramProxy))

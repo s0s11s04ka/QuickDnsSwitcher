@@ -41,6 +41,7 @@ namespace QuickDnsSwitcher.Models
         public string Name { get; set; } = string.Empty;
         public string Description { get; set; } = string.Empty;
         public string ProbeDomain { get; set; } = string.Empty;
+        public bool IsDpiBypassService { get; set; }
         public List<string> Domains { get; set; } = new List<string>();
     }
 

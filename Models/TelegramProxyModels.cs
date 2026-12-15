@@ -9,7 +9,7 @@ namespace QuickDnsSwitcher.Models
         public int Port { get; set; } = 1443;
         public string Secret { get; set; } = string.Empty;
         public string DcRedirects { get; set; } = "2:149.154.167.220, 4:149.154.167.220";
-        public int PoolSize { get; set; } = 4;
+        public int PoolSize { get; set; } = 6;
         public bool EnableTlsFronting { get; set; } = true;
         public string FrontingSni { get; set; } = "sprinthost.ru";
         public bool EnableCfFallback { get; set; } = true;
