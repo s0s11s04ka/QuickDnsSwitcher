@@ -125,7 +125,7 @@ namespace QuickDnsSwitcher.Services
                 _ => "12"
             };
 
-            (string ytOptions, string ytProfile) = GetYoutubeWsExpansion(youtubeWsMode);
+            (string ytOptions, string ytProfile) = GetYoutubeWsExpansion(youtubeWsMode, zapretDir);
 
             var argsParts = new List<string>();
             bool isV2 = true;
@@ -238,14 +238,26 @@ namespace QuickDnsSwitcher.Services
             return string.Join(" ", argsParts);
         }
 
-        private static (string Options, string Profile) GetYoutubeWsExpansion(ZapretYoutubeWsMode mode)
+        internal static (string Options, string Profile) GetYoutubeWsExpansion(ZapretYoutubeWsMode mode, string? zapretDir = null)
         {
             if (mode == ZapretYoutubeWsMode.Disabled)
             {
                 return (string.Empty, string.Empty);
             }
 
-            string baseOptions = "--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@\"..\\lua\\wssize-compensate.lua\" --lua-init=@\"..\\lua\\wssize-retry.lua\"";
+            bool useWssizeFixer = false;
+            if (!string.IsNullOrWhiteSpace(zapretDir))
+            {
+                string luaDir = Path.Combine(zapretDir, "lua");
+                if (Directory.Exists(luaDir) && !File.Exists(Path.Combine(luaDir, "wssize-compensate.lua")))
+                {
+                    useWssizeFixer = true;
+                }
+            }
+
+            string baseOptions = useWssizeFixer
+                ? "--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@\"..\\lua\\wssize-retry.lua\""
+                : "--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@\"..\\lua\\wssize-compensate.lua\" --lua-init=@\"..\\lua\\wssize-retry.lua\"";
             string actions = mode switch
             {
                 ZapretYoutubeWsMode.WsFake => "--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5 --lua-desync=multidisorder:pos=1,midsld:ip_id=zero",
@@ -258,8 +270,9 @@ namespace QuickDnsSwitcher.Services
                 ? $"{baseOptions} --blob=gz:0x00000000"
                 : baseOptions;
 
-            string profile =
-                $"--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all --in-range=-s1 --lua-desync=wssize_first_retry --lua-desync=wssize_compensate --in-range=x --lua-desync=wssize:wsize=1:scale=1 --payload=tls_client_hello {actions} --new";
+            string profile = useWssizeFixer
+                ? $"--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all --lua-desync=wssize_first_retry --lua-desync=wssize_fixer:wsize=1:scale=1 --payload=tls_client_hello {actions} --new"
+                : $"--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all --in-range=-s1 --lua-desync=wssize_first_retry --lua-desync=wssize_compensate --in-range=x --lua-desync=wssize:wsize=1:scale=1 --payload=tls_client_hello {actions} --new";
 
             return (options, profile);
         }
@@ -832,7 +845,6 @@ namespace QuickDnsSwitcher.Services
                     Arguments = $"query \"{serviceName}\"",
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
-                    RedirectStandardError = true,
                     CreateNoWindow = true
                 };
                 using var proc = Process.Start(psi);
@@ -844,30 +856,62 @@ namespace QuickDnsSwitcher.Services
                 string output = proc.StandardOutput.ReadToEnd();
                 proc.WaitForExit(3000);
 
-                if (proc.ExitCode == 1060 || output.Contains("1060", StringComparison.Ordinal))
-                {
-                    return ZapretServiceState.NotInstalled;
-                }
-
-                var match = Regex.Match(output, @"STATE\s*:\s*\d+\s+([A-Z_]+)", RegexOptions.IgnoreCase);
-                if (!match.Success)
-                {
-                    return proc.ExitCode == 0 ? ZapretServiceState.Other : ZapretServiceState.NotInstalled;
-                }
-
-                return match.Groups[1].Value.ToUpperInvariant() switch
-                {
-                    "RUNNING" => ZapretServiceState.Running,
-                    "STOPPED" => ZapretServiceState.Stopped,
-                    "STOP_PENDING" => ZapretServiceState.StopPending,
-                    "START_PENDING" => ZapretServiceState.StartPending,
-                    _ => ZapretServiceState.Other
-                };
+                return ParseScQueryOutput(output, proc.ExitCode);
             }
             catch
             {
                 return ZapretServiceState.NotInstalled;
             }
+        }
+
+        internal static ZapretServiceState ParseScQueryOutput(string output, int exitCode)
+        {
+            if (exitCode == 1060 || output.Contains("1060", StringComparison.Ordinal))
+            {
+                return ZapretServiceState.NotInstalled;
+            }
+
+            var match = Regex.Match(output, @":\s*([1-7])\s+([A-Z_]+)", RegexOptions.IgnoreCase);
+            if (!match.Success)
+            {
+                return exitCode == 0 ? ZapretServiceState.Other : ZapretServiceState.NotInstalled;
+            }
+
+            string code = match.Groups[1].Value;
+            string token = match.Groups[2].Value.ToUpperInvariant();
+            return token switch
+            {
+                "RUNNING" => ZapretServiceState.Running,
+                "STOPPED" => ZapretServiceState.Stopped,
+                "STOP_PENDING" => ZapretServiceState.StopPending,
+                "START_PENDING" => ZapretServiceState.StartPending,
+                _ => code switch
+                {
+                    "4" => ZapretServiceState.Running,
+                    "1" => ZapretServiceState.Stopped,
+                    "3" => ZapretServiceState.StopPending,
+                    "2" => ZapretServiceState.StartPending,
+                    _ => ZapretServiceState.Other
+                }
+            };
+        }
+
+        private static bool IsAnyWinwsProcessRunning()
+        {
+            foreach (string name in new[] { "winws2", "winws" })
+            {
+                var procs = Process.GetProcessesByName(name);
+                bool any = procs.Length > 0;
+                foreach (var p in procs)
+                {
+                    p.Dispose();
+                }
+                if (any)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public async Task<(bool Success, string Message)> StartStandaloneAsync(string zapretDir, string strategyFileName)
@@ -883,8 +927,7 @@ namespace QuickDnsSwitcher.Services
                 return (false, "Служба Windows «zapret» уже запущена. Удалите/остановите службу или нажмите «Переустановить службу» с выбранной стратегией.");
             }
 
-            if (Process.GetProcessesByName("winws2").Length > 0 ||
-                Process.GetProcessesByName("winws").Length > 0)
+            if (IsAnyWinwsProcessRunning())
             {
                 return (false, "Процесс winws2.exe / winws.exe уже запущен. Сначала остановите его.");
             }
@@ -996,8 +1039,7 @@ namespace QuickDnsSwitcher.Services
                 }
             }
 
-            if (Process.GetProcessesByName("winws2").Length == 0 &&
-                Process.GetProcessesByName("winws").Length == 0)
+            if (!IsAnyWinwsProcessRunning())
             {
                 return (true, "Процесс winws2.exe / winws.exe не запущен.");
             }
@@ -1038,6 +1080,7 @@ namespace QuickDnsSwitcher.Services
             string errFile = NetworkDnsService.CreateTempErrorFilePath();
             string script = BuildInstallServiceScript(winwsExe, args, strategyDisplay, errFile);
 
+            _managedProcess?.Dispose();
             _managedProcess = null;
             var (ok, err) = await NetworkDnsService.RunElevatedPowerShellAsync(script, errFile).ConfigureAwait(false);
             return ok
@@ -1077,6 +1120,7 @@ namespace QuickDnsSwitcher.Services
 
         public async Task<(bool Success, string Message)> RemoveServicesAsync()
         {
+            _managedProcess?.Dispose();
             _managedProcess = null;
             string errFile = NetworkDnsService.CreateTempErrorFilePath();
             string script = BuildRemoveServicesScript(errFile);

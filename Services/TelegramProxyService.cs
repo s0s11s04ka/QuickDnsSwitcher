@@ -590,7 +590,8 @@ namespace QuickDnsSwitcher.Services
             bool isTestDc,
             CancellationToken ct)
         {
-            if (!_dcRedirects.TryGetValue(dc, out string? targetIp))
+            if (!_dcRedirects.TryGetValue(dc, out string? targetIp) &&
+                !(dc == 203 && _dcRedirects.TryGetValue(2, out targetIp)))
             {
                 // Avoid multi-second blocked direct-IP timeouts for DC1/DC3/DC5 media:
                 // go straight to the fast CF WS pool / parallel CF wave.
@@ -992,7 +993,8 @@ namespace QuickDnsSwitcher.Services
             bool secure,
             CancellationToken ct)
         {
-            string fullHost = $"kws{dc}.{baseDomain}";
+            int wsDc = dc == 203 ? 2 : dc;
+            string fullHost = $"kws{wsDc}.{baseDomain}";
             var key = (baseDomain, secure);
             try
             {
@@ -1164,12 +1166,10 @@ namespace QuickDnsSwitcher.Services
                         }
 
                         Interlocked.Add(ref _bytesDown, data.Length);
-                        byte[] plain = new byte[data.Length];
-                        byte[] outBuf = new byte[data.Length];
-                        crypto.TgDec.Transform(data, plain);
-                        crypto.ClientEnc.Transform(plain, outBuf);
+                        crypto.TgDec.Transform(data, data);
+                        crypto.ClientEnc.Transform(data, data);
 
-                        await clientStream.WriteAsync(outBuf, sessionCts.Token).ConfigureAwait(false);
+                        await clientStream.WriteAsync(data, sessionCts.Token).ConfigureAwait(false);
                         await clientStream.FlushAsync(sessionCts.Token).ConfigureAwait(false);
                     }
                 }
@@ -1381,24 +1381,12 @@ namespace QuickDnsSwitcher.Services
             {
                 var cfDomains = BuildCfDomainsList(settings.CustomCfDomains);
                 var cfSw = Stopwatch.StartNew();
-                bool cfOk = false;
-                string cfWinner = string.Empty;
-                var cfProbes = cfDomains.Take(4).Select(async baseDomain =>
+                var (cfOk, cfWinner, cfUsedPlainHttp) = await ProbeCfMediaWaveAsync(cfDomains.Take(4).ToList(), secure: true, timeoutMs: 3500, ct)
+                    .ConfigureAwait(false);
+                if (!cfOk)
                 {
-                    string cfHost = $"kws1.{baseDomain}";
-                    var (ok, _) = await ProbeSingleWsAsync(cfHost, cfHost, null, ct).ConfigureAwait(false);
-                    return (baseDomain, ok);
-                }).ToList();
-
-                foreach (var p in cfProbes)
-                {
-                    var (dom, ok) = await p.ConfigureAwait(false);
-                    if (ok)
-                    {
-                        cfOk = true;
-                        cfWinner = dom;
-                        break;
-                    }
+                    (cfOk, cfWinner, cfUsedPlainHttp) = await ProbeCfMediaWaveAsync(cfDomains.Take(4).ToList(), secure: false, timeoutMs: 3000, ct)
+                        .ConfigureAwait(false);
                 }
                 cfSw.Stop();
 
@@ -1409,7 +1397,7 @@ namespace QuickDnsSwitcher.Services
                     DirectWsOk = cfOk,
                     DirectWsMs = cfOk ? cfSw.ElapsedMilliseconds : null,
                     Summary = cfOk
-                        ? $"CF Media (DC1/3/5): OK {cfSw.ElapsedMilliseconds}ms"
+                        ? $"CF Media (DC1/3/5): OK {cfSw.ElapsedMilliseconds}ms{(cfUsedPlainHttp ? " (HTTP:80)" : string.Empty)}"
                         : "CF Media (DC1/3/5): ERR"
                 });
             }
@@ -1417,11 +1405,47 @@ namespace QuickDnsSwitcher.Services
             return results;
         }
 
+        private static async Task<(bool Ok, string Winner, bool UsedPlainHttp)> ProbeCfMediaWaveAsync(
+            List<string> domains,
+            bool secure,
+            int timeoutMs,
+            CancellationToken ct)
+        {
+            if (domains.Count == 0)
+            {
+                return (false, string.Empty, !secure);
+            }
+
+            using var waveCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var pending = domains.Select(async baseDomain =>
+            {
+                string cfHost = $"kws1.{baseDomain}";
+                var (ok, _) = await ProbeSingleWsAsync(cfHost, cfHost, null, waveCts.Token, secure, timeoutMs).ConfigureAwait(false);
+                return (baseDomain, ok);
+            }).ToList();
+
+            while (pending.Count > 0)
+            {
+                var finished = await Task.WhenAny(pending).ConfigureAwait(false);
+                pending.Remove(finished);
+                var (dom, ok) = await finished.ConfigureAwait(false);
+                if (ok)
+                {
+                    waveCts.Cancel();
+                    return (true, dom, !secure);
+                }
+            }
+
+            return (false, string.Empty, !secure);
+        }
+
         private static async Task<(bool Ok, long? Ms)> ProbeSingleWsAsync(
             string ip,
             string hostHeader,
             string? sniOverride,
-            CancellationToken ct)
+            CancellationToken ct,
+            bool secure = true,
+            int timeoutMs = 5000)
         {
             var sw = Stopwatch.StartNew();
             try
@@ -1430,9 +1454,9 @@ namespace QuickDnsSwitcher.Services
                     ip,
                     hostHeader,
                     "/apiws",
-                    secure: true,
+                    secure: secure,
                     sniOverride: sniOverride,
-                    timeoutMs: 5000,
+                    timeoutMs: timeoutMs,
                     ct: ct).ConfigureAwait(false);
                 sw.Stop();
                 return (true, sw.ElapsedMilliseconds);

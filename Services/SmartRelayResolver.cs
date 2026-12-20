@@ -1140,7 +1140,7 @@ namespace QuickDnsSwitcher.Services
                     EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
                 }, tlsCts.Token).ConfigureAwait(false);
 
-                string reqStr = $"HEAD / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: QuickDnsSwitcher/2.0\r\nConnection: close\r\n\r\n";
+                string reqStr = $"HEAD / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: QuickDnsSwitcher/{UpdateService.GetCurrentVersionDisplay()}\r\nConnection: close\r\n\r\n";
                 byte[] reqBytes = Encoding.ASCII.GetBytes(reqStr);
                 await ssl.WriteAsync(reqBytes, tlsCts.Token).ConfigureAwait(false);
 

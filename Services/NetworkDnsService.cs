@@ -549,11 +549,15 @@ namespace QuickDnsSwitcher.Services
                     return (false, "Не удалось запустить PowerShell.");
                 }
 
-                string stderr = isAdmin
-                    ? await proc.StandardError.ReadToEndAsync().ConfigureAwait(false)
-                    : string.Empty;
+                Task<string> stdoutTask = isAdmin
+                    ? proc.StandardOutput.ReadToEndAsync()
+                    : Task.FromResult(string.Empty);
+                Task<string> stderrTask = isAdmin
+                    ? proc.StandardError.ReadToEndAsync()
+                    : Task.FromResult(string.Empty);
 
-                await proc.WaitForExitAsync().ConfigureAwait(false);
+                await Task.WhenAll(stdoutTask, stderrTask, proc.WaitForExitAsync()).ConfigureAwait(false);
+                string stderr = stderrTask.Result;
 
                 if (proc.ExitCode == 0)
                 {

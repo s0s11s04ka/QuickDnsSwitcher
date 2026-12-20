@@ -519,11 +519,31 @@ namespace QuickDnsSwitcher.Views
             SetStatusDetailExpanded(!_isStatusExpanded);
         }
 
+        private static bool TrySetClipboardText(string text)
+        {
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    Clipboard.SetDataObject(text, copy: true);
+                    return true;
+                }
+                catch
+                {
+                    if (attempt < 2)
+                    {
+                        Thread.Sleep(30);
+                    }
+                }
+            }
+            return false;
+        }
+
         private void CopyStatusDetail_Click(object sender, RoutedEventArgs e)
         {
             if (!string.IsNullOrWhiteSpace(_fullStatusMessage))
             {
-                Clipboard.SetText(_fullStatusMessage);
+                TrySetClipboardText(_fullStatusMessage);
             }
         }
 
@@ -648,6 +668,10 @@ namespace QuickDnsSwitcher.Views
                 if (count > 0)
                 {
                     ProfileStorageService.Save(_vm.Settings);
+                    if (_relayServer.IsRunning)
+                    {
+                        ConfigureRelayFromSettings();
+                    }
                     UpdateActiveDnsState();
                     SetStatus($"Обновлены IP ({count}): {string.Join(", ", names)}");
                 }
@@ -667,6 +691,10 @@ namespace QuickDnsSwitcher.Views
             int count = _vm.ResetIpOverrides();
             if (count > 0)
             {
+                if (_relayServer.IsRunning)
+                {
+                    ConfigureRelayFromSettings();
+                }
                 UpdateActiveDnsState();
                 SetStatus($"Сброшены переопределения IP ({count}) к заводским");
             }
@@ -685,8 +713,10 @@ namespace QuickDnsSwitcher.Views
             }
 
             var app = Application.Current as App;
+            bool wasTgRunning = _telegramProxy.IsRunning;
             app?.ReleaseSingleInstanceMutex();
             _relayServer.Stop();
+            _telegramProxy.Stop();
 
             if (NetworkDnsService.RelaunchAsAdministrator())
             {
@@ -698,7 +728,12 @@ namespace QuickDnsSwitcher.Views
                 {
                     _relayServer.Start(_relayResolver);
                 }
+                if (wasTgRunning)
+                {
+                    _telegramProxy.Start(_vm.Settings.TelegramProxy);
+                }
                 app?.TryReacquireSingleInstanceMutex();
+                UpdateActiveDnsState();
                 SetStatus("Повышение прав отменено", isError: true);
             }
         }
@@ -789,8 +824,10 @@ namespace QuickDnsSwitcher.Views
         {
             if ((sender as FrameworkElement)?.Tag is string text && !string.IsNullOrWhiteSpace(text))
             {
-                Clipboard.SetText(text);
-                SetStatus($"Скопировано: {text}");
+                SetStatus(TrySetClipboardText(text)
+                    ? $"Скопировано: {text}"
+                    : "Буфер обмена занят другим приложением",
+                    isError: false);
             }
         }
 
@@ -922,8 +959,9 @@ namespace QuickDnsSwitcher.Views
         {
             if (GetProfileFromContextMenuItem(sender) is DnsProfile profile && !string.IsNullOrWhiteSpace(profile.PrimaryIpv4))
             {
-                Clipboard.SetText(profile.PrimaryIpv4);
-                SetStatus($"Скопировано: {profile.PrimaryIpv4}");
+                SetStatus(TrySetClipboardText(profile.PrimaryIpv4)
+                    ? $"Скопировано: {profile.PrimaryIpv4}"
+                    : "Буфер обмена занят другим приложением");
             }
         }
 
@@ -931,8 +969,9 @@ namespace QuickDnsSwitcher.Views
         {
             if (GetProfileFromContextMenuItem(sender) is DnsProfile profile && profile.HasSecondaryIpv4)
             {
-                Clipboard.SetText(profile.SecondaryIpv4);
-                SetStatus($"Скопировано: {profile.SecondaryIpv4}");
+                SetStatus(TrySetClipboardText(profile.SecondaryIpv4)
+                    ? $"Скопировано: {profile.SecondaryIpv4}"
+                    : "Буфер обмена занят другим приложением");
             }
         }
 
@@ -940,8 +979,9 @@ namespace QuickDnsSwitcher.Views
         {
             if (GetProfileFromContextMenuItem(sender) is DnsProfile profile && profile.HasDoh)
             {
-                Clipboard.SetText(profile.DohUrl);
-                SetStatus($"Скопировано: {profile.DohUrl}");
+                SetStatus(TrySetClipboardText(profile.DohUrl)
+                    ? $"Скопировано: {profile.DohUrl}"
+                    : "Буфер обмена занят другим приложением");
             }
         }
 
@@ -949,8 +989,9 @@ namespace QuickDnsSwitcher.Views
         {
             if (GetProfileFromContextMenuItem(sender) is DnsProfile profile && profile.HasDot)
             {
-                Clipboard.SetText(profile.DotHost);
-                SetStatus($"Скопировано: {profile.DotHost}");
+                SetStatus(TrySetClipboardText(profile.DotHost)
+                    ? $"Скопировано: {profile.DotHost}"
+                    : "Буфер обмена занят другим приложением");
             }
         }
 
@@ -965,6 +1006,7 @@ namespace QuickDnsSwitcher.Views
             if (dlg.ShowDialog() == true && dlg.ResultProfile != null)
             {
                 _vm.AddCustomProfile(dlg.ResultProfile);
+                RefreshSplitSingleComboItems();
                 UpdateCategoryCounts();
                 ApplyFilters();
                 UpdateActiveDnsState();
@@ -1126,8 +1168,9 @@ namespace QuickDnsSwitcher.Views
         {
             if (!string.IsNullOrWhiteSpace(AiDiagResultText.Text))
             {
-                Clipboard.SetText(AiDiagResultText.Text);
-                SetStatus("Результат диагностики ИИ скопирован");
+                SetStatus(TrySetClipboardText(AiDiagResultText.Text)
+                    ? "Результат диагностики ИИ скопирован"
+                    : "Буфер обмена занят другим приложением");
             }
         }
 
@@ -1182,7 +1225,9 @@ namespace QuickDnsSwitcher.Views
                 UpdateButton.Content = $"Загрузка {pct}%";
             });
 
+            bool wasTgRunning = _telegramProxy.IsRunning;
             _relayServer.Stop();
+            _telegramProxy.Stop();
             var (ok, shouldExit, msg) = await UpdateService.DownloadAndInstallUpdateAsync(_pendingUpdate, progress);
             SetStatus(msg, isError: !ok);
 
@@ -1197,6 +1242,11 @@ namespace QuickDnsSwitcher.Views
             {
                 _relayServer.Start(_relayResolver);
             }
+            if (wasTgRunning)
+            {
+                _telegramProxy.Start(_vm.Settings.TelegramProxy);
+            }
+            UpdateActiveDnsState();
 
             UpdateButton.Content = $"Обновить до {_pendingUpdate.TagName}?";
             UpdateButton.IsEnabled = true;
@@ -1242,7 +1292,7 @@ namespace QuickDnsSwitcher.Views
                         var plan = NrptService.BuildCompatibilityPlan(inventory, _vm.CollectRequestedSplitNamespaces(), split.TakeOverConflictingWebRules);
                         if (plan.PlannedNamespaces.Count > 0)
                         {
-                            _ = NrptService.ApplyRulesAsync(plan.PlannedNamespaces, _relayServer.ListenIp!, plan.ForeignRulesToTakeOver);
+                            _ = SyncStartupNrptRulesAsync(plan.PlannedNamespaces, _relayServer.ListenIp!, plan.ForeignRulesToTakeOver);
                         }
                     }
                     else if (inventory.OwnedRules.Count > 0 &&
@@ -1253,7 +1303,7 @@ namespace QuickDnsSwitcher.Views
                         var plan = NrptService.BuildCompatibilityPlan(inventory, _vm.CollectRequestedSplitNamespaces(), split.TakeOverConflictingWebRules);
                         if (plan.PlannedNamespaces.Count > 0)
                         {
-                            _ = NrptService.ApplyRulesAsync(plan.PlannedNamespaces, _relayServer.ListenIp!, plan.ForeignRulesToTakeOver);
+                            _ = SyncStartupNrptRulesAsync(plan.PlannedNamespaces, _relayServer.ListenIp!, plan.ForeignRulesToTakeOver);
                         }
                     }
                 }
@@ -1262,6 +1312,22 @@ namespace QuickDnsSwitcher.Views
                     SetStatus(_relayServer.LastError ?? "Не удалось запустить локальный DNS-релей", isError: true);
                 }
             }
+        }
+
+        private async Task SyncStartupNrptRulesAsync(
+            IReadOnlyList<string> namespaces,
+            string listenIp,
+            IReadOnlyList<NrptRuleInfo> takeOver)
+        {
+            var (ok, msg) = await NrptService.ApplyRulesAsync(namespaces, listenIp, takeOver).ConfigureAwait(false);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                UpdateActiveDnsState();
+                if (!ok)
+                {
+                    SetStatus(msg, isError: true);
+                }
+            });
         }
 
         private void RefreshSplitSingleComboItems()
@@ -2066,7 +2132,7 @@ namespace QuickDnsSwitcher.Views
         {
             using var dlg = new System.Windows.Forms.FolderBrowserDialog
             {
-                Description = "Выберите папку с Zapret (где находятся bin\\winws2.exe, lists, lua и general*.bat)",
+                Description = "Выберите папку с Zapret (v2: bin\\winws2.exe + lists + lua, или v1: bin\\winws.exe + lists и *.bat)",
                 UseDescriptionForTitle = true,
                 ShowNewFolderButton = false
             };
@@ -2083,7 +2149,7 @@ namespace QuickDnsSwitcher.Views
 
             if (!ZapretBundleService.IsValidZapretDirectory(dlg.SelectedPath))
             {
-                SetStatus("Выбранная папка не похожа на Zapret v2 (нужны bin\\winws2.exe, lists, lua и general*.bat)", isError: true);
+                SetStatus("Выбранная папка не похожа на Zapret (v2: bin\\winws2.exe + lists + lua, или v1: bin\\winws.exe + lists и *.bat)", isError: true);
                 return;
             }
 
@@ -2111,6 +2177,7 @@ namespace QuickDnsSwitcher.Views
                     : ZapretBundleService.DefaultManagedDirectory;
 
                 bool wasServiceRunning = _zapretStatus.IsServiceRunning;
+                bool wasStandaloneRunning = _zapretStatus.IsWinwsRunning && !wasServiceRunning;
                 if (_zapretStatus.IsActive)
                 {
                     SetStatus("Останавливаю активный Zapret перед обновлением файлов...");
@@ -2122,6 +2189,7 @@ namespace QuickDnsSwitcher.Views
                     {
                         await _zapretService.StopStandaloneAsync();
                     }
+                    await Task.Delay(500);
                 }
 
                 var progress = new Progress<string>(msg => SetStatus(msg));
@@ -2143,6 +2211,10 @@ namespace QuickDnsSwitcher.Views
                     if (wasServiceRunning)
                     {
                         await _zapretService.InstallOrReinstallServiceAsync(targetDir, _vm.Settings.Zapret.SelectedStrategyFile);
+                    }
+                    else if (wasStandaloneRunning)
+                    {
+                        await _zapretService.StartStandaloneAsync(targetDir, _vm.Settings.Zapret.SelectedStrategyFile);
                     }
                 }
 
@@ -2860,7 +2932,7 @@ namespace QuickDnsSwitcher.Views
         {
             var match = _zapretStrategies.FirstOrDefault(s =>
                 string.Equals(s.FileName, strategyFile, StringComparison.OrdinalIgnoreCase));
-            if (match != null)
+            if (match != null && !ReferenceEquals(ZapretStrategyCombo.SelectedItem, match))
             {
                 ZapretStrategyCombo.SelectedItem = match;
             }
@@ -3093,6 +3165,7 @@ namespace QuickDnsSwitcher.Views
                     return;
                 }
                 _vm.Settings.TelegramProxy.Enabled = true;
+                SyncTelegramEdgeCandidatesToRelay();
                 ProfileStorageService.Save(_vm.Settings);
                 UpdateActiveDnsState();
             }
@@ -3105,8 +3178,9 @@ namespace QuickDnsSwitcher.Views
             }
             catch (Exception ex)
             {
-                Clipboard.SetText(link);
-                SetStatus($"Не удалось открыть tg:// ({ex.Message}) — ссылка скопирована в буфер обмена");
+                SetStatus(TrySetClipboardText(link)
+                    ? $"Не удалось открыть tg:// ({ex.Message}) — ссылка скопирована в буфер обмена"
+                    : $"Не удалось открыть tg:// ({ex.Message})");
             }
         }
 
@@ -3118,8 +3192,9 @@ namespace QuickDnsSwitcher.Views
             }
 
             string link = TelegramProxyService.BuildProxyLink(_vm.Settings.TelegramProxy);
-            Clipboard.SetText(link);
-            SetStatus($"Ссылка скопирована: {link}");
+            SetStatus(TrySetClipboardText(link)
+                ? $"Ссылка скопирована: {link}"
+                : "Буфер обмена занят другим приложением");
         }
 
         private async void TelegramProbe_Click(object sender, RoutedEventArgs e)
@@ -3217,7 +3292,8 @@ namespace QuickDnsSwitcher.Views
         private bool HasActiveManagedForegroundLayers()
         {
             return NrptService.GetInventory().OwnedRules.Count > 0 ||
-                   _zapretService.ManagedProcessId.HasValue;
+                   _zapretService.ManagedProcessId.HasValue ||
+                   _telegramProxy.IsRunning;
         }
 
         private async Task RequestUserExitAsync()
@@ -3225,12 +3301,18 @@ namespace QuickDnsSwitcher.Views
             var inventory = NrptService.GetInventory();
             bool splitRunning = inventory.OwnedRules.Count > 0;
             bool zapretManagedProcRunning = _zapretService.ManagedProcessId.HasValue;
+            bool tgRunning = _telegramProxy.IsRunning;
 
-            if (splitRunning || zapretManagedProcRunning)
+            if (splitRunning || zapretManagedProcRunning || tgRunning)
             {
                 var activeParts = new List<string>();
                 if (splitRunning) activeParts.Add("Split-DNS (правила NRPT и локальный релей)");
-                if (zapretManagedProcRunning) activeParts.Add("фоновый процесс Zapret (winws2.exe)");
+                if (zapretManagedProcRunning)
+                {
+                    string procName = string.IsNullOrWhiteSpace(_zapretStatus.RunningWinwsName) ? "winws2.exe" : _zapretStatus.RunningWinwsName;
+                    activeParts.Add($"фоновый процесс Zapret ({procName})");
+                }
+                if (tgRunning) activeParts.Add($"Telegram Proxy (:{_vm.Settings.TelegramProxy.Port})");
 
                 var answer = MessageBox.Show(
                     $"Сейчас активны: {string.Join(" и ", activeParts)}.\n\n" +
@@ -3266,6 +3348,11 @@ namespace QuickDnsSwitcher.Views
                 if (zapretManagedProcRunning)
                 {
                     await _zapretService.StopStandaloneAsync();
+                }
+
+                if (tgRunning)
+                {
+                    _telegramProxy.Stop();
                 }
             }
 

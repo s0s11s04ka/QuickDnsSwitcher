@@ -62,8 +62,8 @@ dotnet publish QuickDnsSwitcher.csproj -c Release -r win-x64 --self-contained tr
 | **Comss.one DNS** | `45.8.146.108` / `45.8.146.110` | `https://dns.comss.one/dns-query` | `dns.comss.one` |
 | **Comss.one (Резерв)** | `212.109.221.20` / `91.107.124.176` | `https://dns.comss.one/dns-query` | `dns.comss.one` |
 | **MagicDNS** | `217.144.190.216` / `109.120.187.249` | `https://dns.magicdns.ru/dns-query` | `dns.magicdns.ru` |
-| **GeoHide DNS** | `5.175.161.3` / `37.221.93.141` | `https://dns.geohide.ru/dns-query` | `dns.geohide.ru` |
-| **Xbox DNS** | `111.88.96.54` / `111.88.96.56` | `https://xbox-dns.ru/dns-query` | `xbox-dns.ru` |
+| **GeoHide DNS** | `37.221.93.141` / `143.20.64.192` | `https://dns.geohide.ru/dns-query` | `dns.geohide.ru` |
+| **Xbox DNS** | `111.88.96.57` / `111.88.96.56` | `https://xbox-dns.ru/dns-query` | `xbox-dns.ru` |
 | **AstraCat DNS** | `135.106.217.200` / `77.239.113.0` | `https://dns.astracat.ru/dns-query` | `dns.astracat.ru` |
 
 ### Публичные DNS

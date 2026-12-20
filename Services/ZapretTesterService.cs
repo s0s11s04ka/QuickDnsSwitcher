@@ -35,15 +35,15 @@ CloudflareDNS1111     = ""PING:1.1.1.1""
 GoogleDNS8888         = ""PING:8.8.8.8""
 ";
 
-        private static readonly HttpClient ProbeHttp = CreateProbeHttpClient();
-
-        private static HttpClient CreateProbeHttpClient()
+        private static HttpClient CreateProbeHttpClient(out SocketsHttpHandler handler)
         {
-            var handler = new HttpClientHandler
+            handler = new SocketsHttpHandler
             {
                 AllowAutoRedirect = false,
                 AutomaticDecompression = DecompressionMethods.None,
-                UseProxy = true
+                UseProxy = true,
+                PooledConnectionLifetime = TimeSpan.Zero,
+                ConnectTimeout = TimeSpan.FromSeconds(3)
             };
             var client = new HttpClient(handler)
             {
@@ -135,13 +135,15 @@ GoogleDNS8888         = ""PING:8.8.8.8""
             IReadOnlyList<ZapretTestTarget> targets,
             CancellationToken ct = default)
         {
-            var semaphore = new SemaphoreSlim(8, 8);
+            using var http = CreateProbeHttpClient(out var handler);
+            using var _ = handler;
+            using var semaphore = new SemaphoreSlim(8, 8);
             var tasks = targets.Select(async target =>
             {
                 await semaphore.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
-                    return await ProbeSingleTargetAsync(target, ct).ConfigureAwait(false);
+                    return await ProbeSingleTargetAsync(http, target, ct).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -154,6 +156,7 @@ GoogleDNS8888         = ""PING:8.8.8.8""
         }
 
         private static async Task<ZapretTargetTestResult> ProbeSingleTargetAsync(
+            HttpClient http,
             ZapretTestTarget target,
             CancellationToken ct)
         {
@@ -165,7 +168,8 @@ GoogleDNS8888         = ""PING:8.8.8.8""
                 try
                 {
                     using var req = new HttpRequestMessage(HttpMethod.Get, target.Url);
-                    using var resp = await ProbeHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                    req.Headers.ConnectionClose = true;
+                    using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                     int code = (int)resp.StatusCode;
                     httpOk = code >= 100 && code <= 599;
                     httpSummary = $"HTTP {code}";

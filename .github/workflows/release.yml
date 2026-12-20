@@ -76,9 +76,10 @@ jobs:
           - **QuickDnsSwitcher.exe** (~70 MB) — автономная portable-сборка для Windows 10/11 x64 (.NET 8 уже встроен, ничего устанавливать не нужно).
 
           ### Что нового в $($env:GITHUB_REF_NAME)
-          - **Ускорение Telegram Proxy и починка загрузки картинок/медиа** — мгновенный пропуск недоступных прямых IP для DC1/DC3/DC5, тёплый пул Cloudflare WebSocket, параллельная гонка CF-доменов волнами по 4 с продвижением быстрого домена (`PromoteCfDomain`) и резервом на 80 порт, TCP `KeepAlive`, точный учёт `UsedFronting` и проверка CF Media в диагностике.
-          - **Поддержка Zapret v1 (`winws.exe`) и v2 (`winws2.exe`)** — распознавание и запуск обоих движков (фоновый режим и служба Windows), корректный парсинг `.bat`-стратегий v1 без `--chdir`, диагностика `WinDivert` для обеих версий и дополнительные цели автоподбора (`DiscordUpdates`, `DiscordMedia`, `TelegramWeb`, `TelegramWebApp`).
-          - **Новые группы Split-DNS и Telegram Edge fallback** — добавлены пресеты **`Google Antigravity`** (полный набор рабочих эндпоинтов), **`Discord (DoH + DPI)`** и **`YouTube (DoH + DPI)`** с подсказкой `"Нужен Zapret"`, а также fallback на рабочий Telegram Edge (`149.154.167.220` + адреса из `DcRedirects`) для `t.me`/`telegram.org` и ускоренный сброс мёртвых кешей TCP:443.
+          - **Синхронизация с Antigravity Bypass v3.2.2 и свежие IP Smart DNS** — дополнен список доменов `Gemini / AI Studio` (`.alkalimakersuiteapplets.pa.googleapis.com`, `aisandbox-pa`, `aiplatform`, `s-aiplatform`), обновлены актуальные IPv4 для `GeoHide DNS` и `Xbox DNS`.
+          - **Исправления Zapret и диагностики** — `sc.exe` теперь корректно парсится на русской и любой другой локали Windows (`СОСТОЯНИЕ` / `STATE`), исправлена проверка DoH Windows 11 (`QWORD` в `DohInterfaceSettings`), добавлена поддержка нового `wssize_fixer` для будущих релизов Flowseal Zapret (`zapret2` 1.0.9+) при сохранении совместимости с v2.0.0, а в автоподборе стратегий отключено переиспользование keep-alive сокетов между стратегиями.
+          - **Telegram Proxy и стабильность** — нормализована маршрутизация CDN DC 203, ускорена диагностика CF Media (`Task.WhenAny` + fallback HTTP:80), шифрование AES-CTR в WS-мосте переведено на in-place без лишних аллокаций.
+          - **Надёжность UI и сервисов** — устранён потенциальный deadlock вывода PowerShell от администратора, добавлено безопасное копирование в буфер обмена (`TrySetClipboardText`), корректная остановка/восстановление Telegram Proxy при перезапуске от админа и обновлении, перезапуск standalone Zapret после обновления бандла и учёт Telegram Proxy в диалоге выхода.
 
           ### Контрольная сумма (SHA256)
           ``````

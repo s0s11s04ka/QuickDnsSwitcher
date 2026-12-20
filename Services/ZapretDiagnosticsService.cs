@@ -324,28 +324,8 @@ namespace QuickDnsSwitcher.Services
             }
 
             // 8. Windows Secure DNS (DoH) check
-            bool dohEnabled = false;
-            try
-            {
-                using var dnsKey = Registry.LocalMachine.OpenSubKey(
-                    @"SYSTEM\CurrentControlSet\Services\Dnscache\InterfaceSpecificParameters");
-                if (dnsKey != null)
-                {
-                    foreach (string subName in dnsKey.GetSubKeyNames())
-                    {
-                        using var sub = dnsKey.OpenSubKey(subName);
-                        if (sub?.GetValue("DohFlags") is int flags && flags > 0)
-                        {
-                            dohEnabled = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            catch
-            {
-                // Ignore registry error.
-            }
+            bool dohEnabled = HasAnyInterfaceDohEnabled();
+            bool splitDnsActive = !dohEnabled && NrptService.GetInventory().OwnedRules.Count > 0;
 
             report.Items.Add(dohEnabled
                 ? new ZapretDiagItem
@@ -355,13 +335,21 @@ namespace QuickDnsSwitcher.Services
                     Details = "Настроен на интерфейсе (или используйте Split-DNS/профили слева)",
                     Severity = ZapretDiagSeverity.Ok
                 }
-                : new ZapretDiagItem
-                {
-                    Title = "Шифрованный DNS (DoH)",
-                    StatusText = "Не включён в ОС",
-                    Details = "Рекомендуется включить DoH или Split-DNS в программе/браузере.",
-                    Severity = ZapretDiagSeverity.Warning
-                });
+                : splitDnsActive
+                    ? new ZapretDiagItem
+                    {
+                        Title = "Шифрованный DNS (DoH в Windows)",
+                        StatusText = "OK (Split-DNS)",
+                        Details = "Шифрованный DoH активен через локальный Split-DNS релей",
+                        Severity = ZapretDiagSeverity.Ok
+                    }
+                    : new ZapretDiagItem
+                    {
+                        Title = "Шифрованный DNS (DoH)",
+                        StatusText = "Не включён в ОС",
+                        Details = "Рекомендуется включить DoH или Split-DNS в программе/браузере.",
+                        Severity = ZapretDiagSeverity.Warning
+                    });
 
             // 9. Hosts file YouTube check
             string hostsPath = Path.Combine(
@@ -410,6 +398,64 @@ namespace QuickDnsSwitcher.Services
                 });
 
             return report;
+        }
+
+        internal static bool HasAnyInterfaceDohEnabled()
+        {
+            try
+            {
+                using var paramsKey = Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Services\Dnscache\InterfaceSpecificParameters");
+                if (paramsKey == null)
+                {
+                    return false;
+                }
+
+                foreach (string guidName in paramsKey.GetSubKeyNames())
+                {
+                    using var guidKey = paramsKey.OpenSubKey(guidName);
+                    using var dohSettingsKey = guidKey?.OpenSubKey("DohInterfaceSettings");
+                    if (dohSettingsKey == null)
+                    {
+                        continue;
+                    }
+
+                    foreach (string family in new[] { "Doh", "Doh6" })
+                    {
+                        using var familyKey = dohSettingsKey.OpenSubKey(family);
+                        if (familyKey == null)
+                        {
+                            continue;
+                        }
+
+                        foreach (string ipName in familyKey.GetSubKeyNames())
+                        {
+                            using var ipKey = familyKey.OpenSubKey(ipName);
+                            object? val = ipKey?.GetValue("DohFlags");
+                            if (val != null)
+                            {
+                                try
+                                {
+                                    if (Convert.ToInt64(val) > 0)
+                                    {
+                                        return true;
+                                    }
+                                }
+                                catch
+                                {
+                                    // Ignore malformed DohFlags value.
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore registry error.
+            }
+
+            return false;
         }
 
         private static bool CheckTcpTimestampsEnabled()
